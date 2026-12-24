@@ -96,6 +96,7 @@ panel assets served at `/plugins/<id>/...` with a strict CSP).
 | `releases` | Release stats for the configured repo/checkout: tags/cadence (first tag from git), PR categories, issues, code size by extension, generic README facts (intro, platform badge, sections, feature bullets, word count), Markdown report | read |
 | `ask` | Ask the Master: chat thread backed by a dedicated OpenCode session (FIFO queue, streaming, stop) | read, wake-session |
 | `floor` | The Floor: live agent/session mesh of bare icon lanes (task/project, waiting state, word-driven shuttle, calm "No agents running at this time." empty state), quiet resting roster orbs for core agents (never buried in hubs), particle flow along parent edges, and a Tasks rail (running / waiting / backlog from the ledger) + incremental activity feed (read-only OpenCode API) | read |
+| `drip` | The Drip: IV live display of drip rate, bag level (honest `—` / "not measured" until a real budget field exists), one-way cells and agent states with a Tasks rail, read from the existing Floor snapshot/feed and status payloads | read |
 | `usage` | Usage & Optimizations: token usage, cost and cache efficiency from the read-only OpenCode API with per-agent / per-project / per-task rollups, top sessions, daily activity series and the measured optimizations ledger | read |
 | `decisions` | Your move: answer Waiting-on-owner items; records decision + wakes the Master | read, write-studio, wake-session |
 | `actions` | Radar sweep, sitrep, retry failed CI (registry-managed repos), audit list | read, run-script, github-rerun |
@@ -217,6 +218,59 @@ and not Webmaster's teal).
     "rev": 47
   }
   ```
+
+#### The Drip — `drip` (capability `read`)
+
+New read-only UI plugin (no backend routes of its own; it reads the existing Floor snapshot/feed and
+status payloads): the IV live display **The Drip** (`plugins/drip/`, nav label **Drip**, order 26,
+pane "The Drip"). IV vocabulary only in the pane copy ("IV · live", "RATE n ev/min", "BAG n% ctx",
+"cells", "INFUSION · LIVE") — no Studio/Floor labels; API path literals stay code only.
+
+- **Files:** `plugin.json` (id `drip`), `static/panel.js` (inline SVG scene built once with
+  `ui.svgEl`, one rAF loop, DOM shell/HUD/cells/tasks rail, data hookup, a11y), `static/drip-model.js`
+  (pure UMD model: drip clock, rate window/EMA, path sampler LUT, one-way bubble pools, state
+  priority, `payloadToScene`, reduced-motion `staticFrame`, `sentenceFor`), `static/drip.css`
+  (tokens only via `var(--…)`; scene palette lives in `--iv-*` in `styles.css :root`; loops gated by
+  `prefers-reduced-motion`).
+- **Scene:** pole, bag (label **IV**), drip chamber with drop + ripple, tube with clamp at
+  `u = 0.60`, luer plug/port with contact pulse, pump HUD (`INFUSION · LIVE`, RATE, BAG, line state),
+  agent cells (≤ 8 active lanes + 4 resting roster cells) with identity-coloured rings/icons, state
+  badges, delegation edges from real `parent_id` (parent → child only) and breathing halos. Desktop
+  `viewBox 0 0 1024 700`; phone hero `0 0 358 118` + HTML HUD row. Measured 213 desktop / 126 phone
+  SVG nodes, 2 static `feGaussianBlur` filters, 6 gradients, 2 clipPaths, 1 pattern.
+- **One-way flow:** bag 8 / chamber 4 / tube 5 / plug pulse 5 slots (pool cap 22). Each bubble's
+  `u` only increases; full pool drops the event, never queues. Waiting/blocked/error/quota freeze
+  tube bubbles with `u < 0.60` in place and let bubbles past the clamp finish forward. No reverse
+  particles (the existing Floor overlay is untouched).
+- **Data (honest):** rate = `revision` delta over a 60 s ring buffer, published only once the window
+  spans ≥ 30 s, EMA τ = 8 s, 8 % hysteresis + phase rescale, 0 only after two zero-delta samples,
+  readout `—` until measured (and after feed `reset` / `since_applied:false`, which also spawn no
+  bubbles/burst and clear the window). **Bag level shows `—` / "not measured"** unless a real
+  `budget: {used, limit, unit, label}` field exists in the snapshot (not yet emitted by the
+  backend); no fake % is ever drawn. Quota comes from the same agent error-text detector as the
+  Floor (`activity_error` / `outcome` / error `activity.text`), never from `snapshot.error`. Stale
+  needs a prior model (`available:false, stale:true, hasPrior`); unavailable shows ghost outlines
+  and em dashes; done-burst requires client-tracked `working → idle` + `outcome:succeeded` and
+  coalesces per poll (2.4 s chip, 700 ms flush spark). Waiting = working 0 + ledger
+  `waiting_on_owner` → 0 or `tasks.waiting > 0`.
+- **States (priority):** unavailable > stale > boot > quota > blocked > error > working > waiting >
+  idle, plus done overlay and reduced-motion static frames. Every state carries glyph + label +
+  shape (filled/beat dot, dashed ring + half-disc, double ring + ✕ badge, hollow dashed, clamp +
+  ✕ stop, alert panel ring, ghost outlines) — never colour-only.
+- **A11y:** scene `<svg>` is `aria-hidden="true" focusable="false"`; the real-text HUD row, cells
+  list (name, state word with glyph, project, task) and Tasks rail carry the readable information;
+  one visually-hidden `role="status" aria-live="polite"` sentence per state (state changes
+  immediate, rate/agent-count changes throttled 15 s — no `ctx.announce` duplicate). Interactive
+  targets (Check now, rail toggle) are ≥ 44 px.
+- **Reduced motion:** `prefers-reduced-motion: reduce` → no rAF, no CSS animations, one composed
+  static frame per state (`staticFrame`), instant state swaps. Lifecycle pauses on
+  `document.hidden`, `onHide()`, and IntersectionObserver off-screen; `unmount()` cancels rAF,
+  clears timers/listeners/observer; per-frame render work degrades to 30 fps then a static frame on
+  heavy frames.
+- **Tests:** `tests/js/drip.test.mjs` (30 tests: ported 10 reference model tests + rate window,
+  clamp/one-way flow, `payloadToScene` fixtures for every state/done/reset, orb/edge caps, static
+  frames, sentences/naming, format helpers); `tests/test_ui_static.py` adds the drip manifest,
+  CSP-safe scene, tokens/AA contrast, reduced-motion, budget and IV-naming contract checks.
 
 ### Usage — `usage` (capability `read`)
 
@@ -421,7 +475,7 @@ with cost/active-days full width, stacked cards, 44 px window buttons/controls);
 `:focus-visible` rings, polite `ctx.announce` on window/state changes, `role="img"` labels for
 charts, and a `prefers-reduced-motion` block disabling the live status-dot breathe and
 transitions. The shell top bar tightens tab padding between 761–1400 px and ellipsizes the As-of
-stamp so nine plugin tabs still fit beside Refresh at 1280 px. AA contrast pairs for the new
+stamp so the plugin tabs still fit beside Refresh at 1280 px. AA contrast pairs for the new
 surfaces are asserted in `tests/test_ui_static.py`; CSP/no-external/no-inline checks run over
 the new JS/CSS via the shared `_all_js()` / `_all_css()` audit.
 
@@ -515,7 +569,7 @@ never touches the live dashboard's other runtime state.
 
 ```sh
 python3 -m unittest discover -s tests -t .
-node --test tests/js/core.test.mjs tests/js/floor.test.mjs tests/js/floor-tasks.test.mjs tests/js/usage.test.mjs
+node --test tests/js/core.test.mjs tests/js/floor.test.mjs tests/js/floor-tasks.test.mjs tests/js/usage.test.mjs tests/js/drip.test.mjs
 python3 -m py_compile studiodashboard/*.py studiodashboard/plugins/*/backend.py
 ```
 
@@ -551,7 +605,10 @@ stale last-known with saved rollups, `ok:false`, fresh-install empty, honest zer
 static contract in `tests/test_ui_static.py` (window selector + refetch, KPIs, tokens/cache
 "estimated" never dollars, series, breakdowns/show-all, top sessions, optimizations ledger, all
 honest states, CSS classes/tokens, phone/desktop media queries, reduced-motion, model purity, AA
-contrast pairs), Ask queue/streaming/stop/restart, decisions,
+contrast pairs), The Drip model + UI contract (`tests/js/drip.test.mjs`, 30 tests: clock/rate
+formulas, rate window, clamp/one-way flow, states and priority, payload fixtures, orb/edge caps,
+static frames, sentences, `—` honest bag/rate) plus drip manifest/CSP/tokens/contrast/reduced-motion/
+IV-naming checks in `tests/test_ui_static.py`, Ask queue/streaming/stop/restart, decisions,
 actions (radar/sitrep/retry-ci), settings overview/validation, plugin
 host/capability/POST security, and static CSP/a11y/shell invariants. Tests use temp dirs
 and fake `opencode`/`gh`/`node` executables (atomic state writes + file lock in the fake
@@ -576,7 +633,7 @@ studiodashboard/
   cadence.py         # release gap/window math
   classify.py        # PR classification rules
   report.py          # Markdown report renderer + CLI
-  plugins/           # status, activity, releases, ask, floor (+ floor-particles.js, floor-tasks.js), usage, decisions, actions, settings
+  plugins/           # status, activity, releases, ask, floor (+ floor-particles.js, floor-tasks.js), usage, drip, decisions, actions, settings
   static/            # index.html, styles.css, core.js, app.js, ui.js, yourmove.js, favicon.svg
 tests/               # unittest suite + node tests (tests/js)
 ```

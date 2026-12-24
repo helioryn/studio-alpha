@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 STATIC = ROOT / "studiodashboard" / "static"
 PLUGINS = ROOT / "studiodashboard" / "plugins"
-PLUGIN_IDS = ["status", "activity", "releases", "ask", "decisions", "actions", "settings", "floor", "usage"]
+PLUGIN_IDS = ["status", "activity", "releases", "ask", "decisions", "actions", "settings", "floor", "usage", "drip"]
 
 
 def _read(name: str) -> str:
@@ -153,6 +153,8 @@ class StaticCspAudit(unittest.TestCase):
         self.assertIn("/api/plugins/floor/feed", _all_js()["floor/panel.js"])
         self.assertIn("/api/plugins/floor", _all_js()["floor/panel.js"])
         self.assertIn("/api/plugins/usage?window=", _all_js()["usage/panel.js"])
+        self.assertIn("/api/plugins/floor/feed", _all_js()["drip/panel.js"])
+        self.assertIn("/api/plugins/status/status", _all_js()["drip/panel.js"])
 
     def test_plugins_nav_primary_policy_and_manifest_driven(self):
         core = _read("core.js")
@@ -478,6 +480,34 @@ class DesignSystemChecks(unittest.TestCase):
             ("#ffab9e", "#201312", "usage error banner text"),
             ("#b7ac99", "#0f1215", "usage empty note on ink-850"),
             ("#9a8f7d", "#0f1215", "usage foot text on ink-850"),
+            # IV / The Drip: HUD text, chips, bag label, identity glyphs
+            ("#f3ecdf", "#080a0b", "iv body text on ink-950"),
+            ("#d6cbb9", "#0b0d0f", "iv secondary text on ink-900"),
+            ("#b7ac99", "#080a0b", "iv units/labels on ink-950"),
+            ("#9a8f7d", "#080a0b", "iv kicker/dim on ink-950"),
+            ("#f2a93b", "#080a0b", "iv amber LED on ink-950"),
+            ("#ffd07a", "#080a0b", "iv RATE value on ink-950"),
+            ("#ffab9e", "#080a0b", "iv BAG value on ink-950"),
+            ("#ffab9e", "#0f1215", "iv BAG value on ink-850"),
+            ("#1b1204", "#f2a93b", "iv primary button ink on amber"),
+            ("#ffd488", "#2a1f0d", "iv waiting chip on warn tint"),
+            ("#a6ebc6", "#10261c", "iv working/Done chip on good tint"),
+            ("#ffb1a6", "#2c1715", "iv blocked/quota chip on bad tint"),
+            ("#ffd9d2", "#2c1715", "iv blocked banner title on bad tint"),
+            ("#ff7a6e", "#080a0b", "iv blood-300 alert rim on ink-950"),
+            ("#ffd9cf", "#080a0b", "iv blood-100 highlight on ink-950"),
+            ("#fffdf8", "#c22436", "white on blood-500"),
+            ("#fffdf8", "#7c1422", "white on blood-700"),
+            ("#1f1c16", "#efe6d4", "iv paper ink on paper IV label"),
+            ("#080a0b", "#ff8a4c", "glyph on Ember orb"),
+            ("#080a0b", "#c792ea", "glyph on Chief orb"),
+            ("#080a0b", "#4f8cff", "glyph on Engineer orb"),
+            ("#080a0b", "#3fb6a8", "glyph on Webmaster orb"),
+            ("#080a0b", "#e879a6", "glyph on UI/UX orb"),
+            ("#080a0b", "#f2a93b", "glyph on Reviewer orb"),
+            ("#080a0b", "#86d9ae", "glyph on Radar orb"),
+            ("#080a0b", "#5fd4f4", "glyph on Viz orb"),
+            ("#080a0b", "#9a8f7d", "glyph on stone orb"),
         ]
         for fg, bg, label in pairs:
             with self.subTest(pair=label):
@@ -502,6 +532,9 @@ class DesignSystemChecks(unittest.TestCase):
         usage_js = (ROOT / "tests" / "js" / "usage.test.mjs").read_text(encoding="utf-8")
         self.assertIn("new Function(", usage_js)
         self.assertNotIn("createRequire", usage_js)
+        drip_js = (ROOT / "tests" / "js" / "drip.test.mjs").read_text(encoding="utf-8")
+        self.assertIn("new Function(", drip_js)
+        self.assertNotIn("createRequire", drip_js)
 
     def test_the_floor_panel_contract_and_states(self):
         floor = _all_js()["floor/panel.js"]
@@ -850,6 +883,140 @@ class DesignSystemChecks(unittest.TestCase):
         ):
             self.assertIn(token, styles)
 
+
+class DripPanelTests(unittest.TestCase):
+    def _drip(self):
+        manifest = json.loads((PLUGINS / "drip" / "plugin.json").read_text(encoding="utf-8"))
+        panel = _all_js()["drip/panel.js"]
+        model = _all_js()["drip/drip-model.js"]
+        css = _all_css()["drip/drip.css"]
+        styles = _read("styles.css")
+        return manifest, panel, model, css, styles
+
+    def test_drip_manifest_and_contract(self):
+        manifest, panel, model, css, styles = self._drip()
+        self.assertEqual(manifest["id"], "drip")
+        self.assertEqual(manifest["name"], "The Drip")
+        self.assertEqual(manifest["nav"], {"label": "Drip", "order": 26, "icon": "pulse"})
+        self.assertEqual(manifest["panes"], [{"id": "drip", "title": "The Drip", "kind": "floor", "order": 26}])
+        self.assertEqual(manifest["capabilities"], ["read"])
+        self.assertFalse(manifest["core"])
+        self.assertEqual(manifest["version"], "1.0.0")
+        self.assertLessEqual(len(manifest["description"]), 300)
+        # Panel imports stylesheet + pure model, uses the shared api client, reads existing read-only routes.
+        self.assertIn('ensureStyle("/plugins/drip/drip.css")', panel)
+        self.assertIn('import "/plugins/drip/drip-model.js"', panel)
+        self.assertIn("ui.api.get", panel)
+        self.assertNotIn("fetch(", panel)
+        self.assertNotIn("XMLHttpRequest", panel)
+        for needle in ("/api/plugins/floor", "/api/plugins/floor/feed?since=", "/api/plugins/status/status", "reset", "since_applied", "/api/plugins/floor"):
+            self.assertIn(needle, panel)
+        self.assertIn("export function createPanel", panel)
+        for hook in ("mount(", "onShow()", "onHide()", "onRefresh()", "unmount()"):
+            self.assertIn(hook, panel)
+        # Pure model is DOM/timer/network free and UMD (module.exports + IVDrip global) with no randomness.
+        for banned in ("document.", "querySelector", "fetch(", "XMLHttpRequest", "innerHTML", "Math.random", "setTimeout", "setInterval"):
+            self.assertNotIn(banned, model)
+        self.assertIn("root.IVDrip = API", model)
+        self.assertIn("module.exports = API", model)
+        self.assertIn("payloadToScene", model)
+        self.assertIn("staticFrame", model)
+        self.assertIn("sentenceFor", model)
+        self.assertNotIn("createRequire", panel + model)
+
+    def test_drip_tokens_caps_and_css_budget(self):
+        manifest, panel, model, css, styles = self._drip()
+        root = styles.split(":root {", 1)[1].split("}", 1)[0]
+        tokens = {m.group(1): m.group(2).strip() for m in re.finditer(r"(--[a-z0-9-]+):\s*([^;]+);", root)}
+        expected = {
+            "--iv-blood-900": "#3a0710", "--iv-blood-700": "#7c1422", "--iv-blood-500": "#c22436",
+            "--iv-blood-300": "#ff7a6e", "--iv-blood-100": "#ffd9cf",
+            "--iv-bag-deep": "#5c0d18", "--iv-bag-mid": "#8e1424", "--iv-bag-top": "#b3242f",
+            "--iv-bag-sheen": "#ff8a6a", "--iv-paper": "#efe6d4", "--iv-paper-ink": "#1f1c16",
+            "--iv-luer": "#e2c9b6", "--iv-luer-ring": "#f2a93b",
+            "--iv-film": "rgba(243, 236, 223, 0.10)", "--iv-film-line": "rgba(255, 236, 226, 0.5)",
+            "--iv-chrome": "#c9beac", "--iv-amber-glow": "rgba(242, 169, 59, 0.35)",
+        }
+        for token, value in expected.items():
+            with self.subTest(token=token):
+                self.assertEqual(tokens.get(token), value)
+        # Scene palette reuses existing tokens instead of adding new floor/usage duplicates.
+        for reused in ("--floor-field", "--floor-field-2", "--floor-orb-ring", "--floor-halo", "--floor-edge", "--floor-edge-active", "--floor-node-line", "--floor-col-ember", "--floor-col-cyan", "--amber-bright", "--ember-bright"):
+            self.assertIn(reused, css)
+        self.assertNotIn("--drip-", css)
+        # Budgets (spec section 6.1): inline SVG node cap / filter / gradient / pool caps, CSS <= 14 KiB.
+        self.assertLessEqual(len(css.encode("utf-8")), 14 * 1024)
+        for needle in (
+            "nodes:220", "filters:2", "gradients:10", "clipPaths:4", "patterns:1", "bubbles:22",
+            "orbActive:8", "orbRest:4", "orbs:12", "edges:7", "ambientEdges:14",
+            "minIntervalMs:800", "idleIntervalMs:6000", "rateTauMs:8000", "rateWindowMs:60000",
+            "ratePublishMs:30000", "rateMaxSamples:64",
+        ):
+            self.assertIn(needle.replace(" ", ""), model.replace(" ", ""))
+        flat_model = model.replace(" ", "")
+        for needle in ("bag:8", "chamber:4", "tube:5", "pulses:5", "CLAMP_U=0.60"):
+            self.assertIn(needle, flat_model)
+        # Graphic-only crimson contrast (>= 3.0 for UI graphics, AA 3:1).
+        self.assertGreaterEqual(contrast_ratio("#c22436", "#080a0b"), 3.0)
+        self.assertLess(contrast_ratio("#b87a22", "#efe6d4"), 4.5, "amber-deep on bag paper stays forbidden")
+
+    def test_drip_csp_safe_scene_a11y_and_reduced_motion(self):
+        manifest, panel, model, css, styles = self._drip()
+        # Scene builder is DOM-node safe (ui.svgEl only), decorative + one polite live region (no duplicate announcements).
+        for needle in (
+            "ui.svgEl", 'aria-hidden": "true"', 'focusable: "false"', 'role: "status"', 'aria-live": "polite"',
+            "prefers-reduced-motion: reduce", "matchMedia", "document.hidden", "requestAnimationFrame",
+            "cancelAnimationFrame", "visibilitychange", "IntersectionObserver", "disconnect()",
+            "removeEventListener", "performance.now", "clip-path", "feGaussianBlur",
+        ):
+            self.assertIn(needle, panel)
+        self.assertEqual(panel.count('role: "status"'), 1, "single live region")
+        self.assertNotIn("ctx.announce(", panel)
+        # No per-frame DOM geometry reads in the loop.
+        for banned in ("getBoundingClientRect", "getTotalLength", "getPointAtLength", "offsetWidth", "scrollLeft"):
+            self.assertNotIn(banned, panel)
+        # Scene visual state helpers + reduced-motion static frames + state table.
+        for needle in (
+            "data-state", "data-clamp", "data-dim", "data-burst", "staticFrame", "drawStaticNow",
+            "sceneState", "payloadToScene", "prefers-reduced-motion",
+        ):
+            self.assertIn(needle, panel + "\n" + model)
+        for glyph in ("●", "◌", "◆", "✕", "○", "✓", "!"):
+            self.assertIn(glyph, model)
+        # CSS gates every loop with no-preference and turns everything off under reduce.
+        self.assertIn("@media (prefers-reduced-motion:no-preference)", css)
+        self.assertIn("@media (prefers-reduced-motion:reduce)", css)
+        reduced = css.split("@media (prefers-reduced-motion:reduce)", 1)[1]
+        self.assertIn("animation:none !important", reduced)
+        self.assertIn("transition:none !important", reduced)
+        # Touch targets >= 44 px (buttons) and phone layout rules.
+        self.assertIn("min-height:var(--touch)", css)
+        self.assertIn("min-width:var(--touch)", css)
+        self.assertIn("@media (max-width:760px)", css)
+        self.assertIn("@media (max-width:900px)", css)
+        self.assertIn("dp-scene", panel)
+        self.assertIn(".dp-scene{", css)
+        # One-way flow: the model only adds u and the renderer never reverses it.
+        self.assertIn("advanceFlow", model)
+        self.assertIn("Math.min(1, b.u + du)", model)
+
+    def test_drip_iv_naming_only_in_visible_copy(self):
+        manifest, panel, model, css, styles = self._drip()
+        # IV vocabulary required in the panel copy.
+        for needle in (
+            "IV · live", "The Drip", "RATE", "BAG", "ev/min", "not measured", "Cells", "Resting cells",
+            "Tasks", "Check now", "No agents running at this time.",
+            "Model quota or token limit reached — agents will reappear when usage resets.",
+            "Connecting to the drip…", "Live infusion — drip rate, bag level, cells and their real states from the read-only feed.",
+        ):
+            self.assertIn(needle, panel)
+        # No retired product names in user-visible copy; API path literals are code only.
+        stripped = re.sub(r"/api/plugins/floor[^\s\"']*", "", panel)
+        self.assertNotRegex(stripped.lower(), r"\bfloor\b")
+        self.assertNotRegex(panel + "\n" + model, r"\bStudio\b")
+        self.assertNotIn('"The Floor"', panel + model)
+        self.assertNotIn("Studio Master", panel + model)
+
     def test_favicon_is_local_svg(self):
         favicon = _read("favicon.svg")
         self.assertIn("<svg", favicon)
@@ -864,6 +1031,7 @@ class CoreJsTests(unittest.TestCase):
             ROOT / "tests" / "js" / "floor.test.mjs",
             ROOT / "tests" / "js" / "floor-tasks.test.mjs",
             ROOT / "tests" / "js" / "usage.test.mjs",
+            ROOT / "tests" / "js" / "drip.test.mjs",
         ]
         for test_file in test_files:
             self.assertTrue(test_file.is_file())

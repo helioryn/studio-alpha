@@ -431,7 +431,7 @@ class SettingsTests(ControlTestCase):
 
         plugin_ids = [p["id"] for p in payload["plugins"]]
         self.assertEqual(
-            plugin_ids, ["actions", "activity", "ask", "decisions", "floor", "releases", "settings", "status", "usage"]
+            plugin_ids, ["actions", "activity", "ask", "decisions", "drip", "floor", "releases", "settings", "status", "usage"]
         )
         caps = {c["name"]: c for c in payload["capabilities"]}
         self.assertEqual(len(caps), 6)
@@ -497,6 +497,7 @@ class SettingsTests(ControlTestCase):
                 "activity": True,
                 "ask": True,
                 "decisions": True,
+                "drip": True,
                 "floor": True,
                 "releases": True,
                 "settings": True,
