@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 STATIC = ROOT / "studiodashboard" / "static"
 PLUGINS = ROOT / "studiodashboard" / "plugins"
-PLUGIN_IDS = ["status", "activity", "releases", "ask", "decisions", "actions", "settings", "floor"]
+PLUGIN_IDS = ["status", "activity", "releases", "ask", "decisions", "actions", "settings", "floor", "usage"]
 
 
 def _read(name: str) -> str:
@@ -152,6 +152,7 @@ class StaticCspAudit(unittest.TestCase):
         self.assertIn("/api/plugins/releases/stats", _all_js()["releases/panel.js"])
         self.assertIn("/api/plugins/floor/feed", _all_js()["floor/panel.js"])
         self.assertIn("/api/plugins/floor", _all_js()["floor/panel.js"])
+        self.assertIn("/api/plugins/usage?window=", _all_js()["usage/panel.js"])
 
     def test_plugins_nav_primary_policy_and_manifest_driven(self):
         core = _read("core.js")
@@ -400,6 +401,25 @@ class DesignSystemChecks(unittest.TestCase):
             ("#b7ac99", "#13171b", "floor resting state chip on ink-800"),
             ("#d6cbb9", "#13171b", "floor sheet roster line on ink-800"),
             ("#b7ac99", "#0f1215", "floor sheet subhead on ink-850"),
+            # Usage & Optimizations: KPIs, cache block, rows, ledger, banners + status chips
+            ("#f3ecdf", "#13171b", "usage KPI value on ink-800"),
+            ("#ffd07a", "#0f1215", "usage cost value on ink-850"),
+            ("#b7ac99", "#13171b", "usage muted on ink-800"),
+            ("#9a8f7d", "#13171b", "usage dim on ink-800"),
+            ("#d6cbb9", "#0f1215", "usage secondary on ink-850"),
+            ("#d6cbb9", "#1e242a", "usage secondary on ink-750"),
+            ("#ffab9e", "#0f1215", "usage failed count on ink-850"),
+            ("#ffd07a", "#0f1215", "usage row/session cost on ink-850"),
+            ("#f2a93b", "#0b0d0f", "usage kicker amber on ink-900"),
+            ("#ffe8bf", "#1e242a", "usage optimizations delta on ink-750"),
+            ("#ffd488", "#2a1f0d", "usage estimated chip on amber tint"),
+            ("#a6ebc6", "#10261c", "usage live chip on green tint"),
+            ("#ffd488", "#2a1f0d", "usage degraded chip on amber tint"),
+            ("#ffb1a6", "#2c1715", "usage unavailable chip on red tint"),
+            ("#ffd488", "#1e180d", "usage degraded banner text"),
+            ("#ffab9e", "#201312", "usage error banner text"),
+            ("#b7ac99", "#0f1215", "usage empty note on ink-850"),
+            ("#9a8f7d", "#0f1215", "usage foot text on ink-850"),
         ]
         for fg, bg, label in pairs:
             with self.subTest(pair=label):
@@ -421,6 +441,9 @@ class DesignSystemChecks(unittest.TestCase):
         floor_js = (ROOT / "tests" / "js" / "floor.test.mjs").read_text(encoding="utf-8")
         self.assertIn("new Function(", floor_js)
         self.assertNotIn("createRequire", floor_js)
+        usage_js = (ROOT / "tests" / "js" / "usage.test.mjs").read_text(encoding="utf-8")
+        self.assertIn("new Function(", usage_js)
+        self.assertNotIn("createRequire", usage_js)
 
     def test_the_floor_panel_contract_and_states(self):
         floor = _all_js()["floor/panel.js"]
@@ -678,6 +701,97 @@ class DesignSystemChecks(unittest.TestCase):
         self.assertIn(".floor-task-item,", reduced_css)
         self.assertIn(".floor-rail-toggle,", reduced_css)
 
+    def test_usage_panel_contract_and_states(self):
+        js = _all_js()
+        panel = js["usage/panel.js"]
+        model = js["usage/usage-model.js"]
+        css = _all_css()["usage/panel.css"]
+        styles = _read("styles.css")
+        # Panel loads its own stylesheet + pure model, and only talks to the API through ui.api.
+        self.assertIn('ensureStyle("/plugins/usage/panel.css")', panel)
+        self.assertIn('import "/plugins/usage/usage-model.js"', panel)
+        self.assertIn("ui.api.get", panel)
+        self.assertNotIn("fetch(", panel)
+        self.assertIn("export function createPanel", panel)
+        self.assertIn("mount(", panel)
+        # Window selector: four honest windows with aria-pressed state + per-window refetch.
+        for needle in (
+            '"/api/plugins/usage?window="', "&refresh=1", "usage-window-btn", "aria-pressed",
+            "aria-label\": \"Usage time window", "selectWindow", "requestSeq", "cache.set", "win !== currentWindow",
+            "U.WINDOW_OPTIONS",
+        ):
+            self.assertIn(needle, panel)
+        # Header + KPI row + honesty of the totals basis.
+        for needle in (
+            "Usage & Optimizations", "Cost (USD)", "Tokens", "Sessions", "Steps", "Tool calls",
+            "Active days", "usage-kpi--cost", "subagents", "toolCallsFailedLabel", "costSub",
+        ):
+            self.assertIn(needle, panel)
+        # Tokens breakdown + cache efficiency: estimated tokens, never dollars.
+        for needle in (
+            "Cache efficiency", "usage-comp", "usage-token-rows", "usage-donut", "usage-donut-fill",
+            "stroke-dasharray", "Estimated input saved", "estimated", "never a dollar figure",
+            "1:1 cache-read token estimate", "Cache read share",
+        ):
+            self.assertIn(needle, panel)
+        for needle in ("hit_ratio", "cache_read_share", "estimated_input_saved_tokens", "input_uncached", "donutArc"):
+            self.assertIn(needle, model)
+        # Series sparkline, breakdowns, top sessions, optimizations ledger.
+        for needle in (
+            "Steps per day", "usage-spark", "usage-spark-line", "role: \"img\"", "vector-effect",
+            "Breakdowns", "By agent", "By project", "By task", "Show all ", "aria-expanded",
+            "Top sessions", "usage-session-rank", "Optimizations", "Measured",
+            "work/metrics/optimizations.json", "usage-opt-metrics", "usage-opt-delta", "usage-opt-receipt",
+        ):
+            self.assertIn(needle, panel)
+        # Honest states: loading, degraded, unavailable, stale last-known, fetch error, empty.
+        for needle in (
+            "Loading usage", "Partial data", "Showing last known usage", "Usage unavailable",
+            "Optimizations ledger unavailable", "Rollups unavailable", "Top sessions unavailable",
+            "Partial rollups", "Partial sessions", "Could not refresh usage", "Couldn't load usage",
+            "No usage recorded in this window yet", "Try again", "setAsOf", "ctx.announce",
+        ):
+            self.assertIn(needle, panel)
+        for needle in (
+            "no measured optimizations recorded yet", "No measured optimizations recorded yet",
+            "not derivable from session records", "Totals summed from session records", "OpenCode cost field",
+        ):
+            self.assertIn(needle, model)
+        # Model is pure (no DOM, no network) and exposes the tested helpers.
+        for banned in ("document.", "querySelector", "fetch(", "XMLHttpRequest", "innerHTML"):
+            self.assertNotIn(banned, model)
+        for needle in (
+            "describePayload", "fmtTokens", "fmtCost", "fmtPct", "rangeLabel", "seriesGeometry",
+            "seriesAria", "optimizationDelta", "optValue", "optimizationsModel", "sourceIssues",
+            "tokenSegments", "tokenRows", "identityColour", "sessionRows", "taskRows",
+        ):
+            self.assertIn(needle, model)
+        # CSS: Studio presence language, touch targets, phone/desktop layouts, reduced motion.
+        for needle in (
+            ".usage-panel {", ".usage-window-btn", "min-height: var(--touch)", ".usage-status-chip",
+            ".usage-kpis {", ".usage-kpi--cost", ".usage-overview", ".usage-comp-seg[data-seg=\"cache\"]",
+            ".usage-donut-fill", ".usage-cache-row--saved", ".usage-spark-line",
+            ".usage-breakdown-grid", ".usage-id[data-colour=\"blue\"]", ".usage-row-bar",
+            ".usage-sessions {", ".usage-opts {", ".usage-opt-delta", ".usage-unavailable {",
+            ".usage-chip--estimated", "tabular-nums", "column-count: 2",
+            "@media (max-width: 900px)", "@media (max-width: 560px)", "@media (min-width: 1000px)",
+        ):
+            self.assertIn(needle, css)
+        self.assertIn("@media (prefers-reduced-motion: reduce)", css)
+        reduced = css.split("@media (prefers-reduced-motion: reduce)", 1)[1]
+        self.assertIn("animation: none", reduced)
+        phone = css.split("@media (max-width: 560px)", 1)[1]
+        self.assertIn(".usage-window { width: 100%; }", phone)
+        self.assertIn(".usage-kpi--cost,", phone)
+        # Tokens live in /styles.css (defined before use) — no magic colours in the panel sheet.
+        for token in (
+            "--usage-id-blue:", "--usage-id-ember:", "--usage-id-stone:", "--usage-tok-cache:",
+            "--usage-tok-input:", "--usage-tok-write:", "--usage-tok-output:", "--usage-tok-reasoning:",
+            "--usage-bar-track:", "--usage-series-area:", "--usage-card-bg:", "--usage-cost-glow:",
+            "--usage-donut-track:",
+        ):
+            self.assertIn(token, styles)
+
     def test_favicon_is_local_svg(self):
         favicon = _read("favicon.svg")
         self.assertIn("<svg", favicon)
@@ -691,6 +805,7 @@ class CoreJsTests(unittest.TestCase):
             ROOT / "tests" / "js" / "core.test.mjs",
             ROOT / "tests" / "js" / "floor.test.mjs",
             ROOT / "tests" / "js" / "floor-tasks.test.mjs",
+            ROOT / "tests" / "js" / "usage.test.mjs",
         ]
         for test_file in test_files:
             self.assertTrue(test_file.is_file())

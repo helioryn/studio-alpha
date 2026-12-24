@@ -210,6 +210,14 @@ class Settings:
     def floor_last_path(self) -> Path:
         return self.data_dir / "floor-last.json"
 
+    @property
+    def usage_last_path(self) -> Path:
+        return self.data_dir / "usage-last.json"
+
+    @property
+    def optimizations_path(self) -> Path:
+        return Path(self.studio_dir) / "work" / "metrics" / "optimizations.json"
+
     # --- control plane paths -------------------------------------------------
 
     @property

@@ -184,6 +184,12 @@ if method == "GET" and path == "/api/model/default":
         print(json.dumps({{"data": dm}}))
     sys.exit(0)
 
+if method == "GET" and path == "/api/experimental/session/stats":
+    if cfg.get("stats_fail"):
+        fail(cfg.get("stats_error_tag", "ServerError"), cfg.get("stats_error", "session stats unavailable"), "HTTP 500")
+    print(json.dumps({{"data": cfg.get("stats", {{}})}}))
+    sys.exit(0)
+
 if method == "GET" and path == "/api/session":
     if cfg.get("sessions_fail"):
         fail(cfg.get("sessions_error_tag", "ServerError"), cfg.get("sessions_error", "session list unavailable"), "HTTP 500")

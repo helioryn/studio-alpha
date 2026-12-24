@@ -40,7 +40,7 @@ PORT=4399 HOST=127.0.0.1 STUDIO_DIR=~/studio-alpha/studio python3 -m studiodashb
 | `PORT` | `4320` | TCP port (`0` picks a free port). |
 | `DASH_PIN` | unset | PIN gate. **Enforced when `HOST` is beyond loopback** (e.g. `0.0.0.0`). |
 | `STUDIO_DIR` | `~/studio-alpha/studio` | Studio control folder. Reads `work/ledger.md`, `work/radar-state.json`, `registry/projects.json`, `scripts/`. Writes `work/decisions.md` (append) and `work/inbox/owner-decisions/*.json`. |
-| `DASH_DATA_DIR` | `~/.local/share/studio-alpha` | Dashboard runtime data: `chat.json`, `audit.jsonl`, `settings.json`, `jobs/`, `release-stats.json`, last-known caches (`status-last.json`, `floor-last.json`). |
+| `DASH_DATA_DIR` | `~/.local/share/studio-alpha` | Dashboard runtime data: `chat.json`, `audit.jsonl`, `settings.json`, `jobs/`, `release-stats.json`, last-known caches (`status-last.json`, `floor-last.json`, `usage-last.json`). |
 | `DASH_CACHE_TTL` | `120` | Default cache lifetime in seconds (overridable at runtime in Settings). |
 | `OPENCODE_BIN` | `~/.opencode/bin/opencode`, else `opencode` | OpenCode CLI used for Ask/Decisions/The Floor (argv only). |
 | `STUDIO_AGENT` | `studio` | Default OpenCode agent for dashboard sessions. |
@@ -96,6 +96,7 @@ panel assets served at `/plugins/<id>/...` with a strict CSP).
 | `releases` | Release stats for the configured repo/checkout: tags/cadence (first tag from git), PR categories, issues, code size by extension, generic README facts (intro, platform badge, sections, feature bullets, word count), Markdown report | read |
 | `ask` | Ask the Master: chat thread backed by a dedicated OpenCode session (FIFO queue, streaming, stop) | read, wake-session |
 | `floor` | The Floor: live agent/session mesh of bare icon lanes (task/project, waiting state, word-driven shuttle, calm "No agents running at this time." empty state), quiet resting roster orbs for core agents (never buried in hubs), particle flow along parent edges, and a Tasks rail (running / waiting / backlog from the ledger) + incremental activity feed (read-only OpenCode API) | read |
+| `usage` | Usage & Optimizations: token usage, cost and cache efficiency from the read-only OpenCode API with per-agent / per-project / per-task rollups, top sessions, daily activity series and the measured optimizations ledger | read |
 | `decisions` | Your move: answer Waiting-on-owner items; records decision + wakes the Master | read, write-studio, wake-session |
 | `actions` | Radar sweep, sitrep, retry failed CI (registry-managed repos), audit list | read, run-script, github-rerun |
 | `settings` | Core settings: plugins, model/agent, cache TTL, capabilities, health checks, overview, audit | read, settings |
@@ -217,6 +218,213 @@ and not Webmaster's teal).
   }
   ```
 
+### Usage — `usage` (capability `read`)
+
+Read-only token usage, cost and cache efficiency from the OpenCode API, with per-agent /
+per-project / per-task rollups and the local **optimizations ledger**. No prompts, message text or
+secrets are read or returned — only counts, costs, redacted titles (≤120 chars) and task/project
+labels. Cost comes from OpenCode's own `cost` field; no prices are ever invented.
+
+| Method | Path | Payload / response |
+|---|---|---|
+| `GET` | `/api/plugins/usage` | Usage snapshot (cached 60 s for available payloads, 10 s for unavailable; `refresh=1` bypasses). Query: `window=all` (default) \| `today` (UTC midnight) \| `7d` \| `30d`; invalid → `400 {"error": "invalid_window"}`. |
+
+**Sources.** `GET /api/experimental/session/stats` (optional `from=<epoch ms>` for non-`all`
+windows) is authoritative for totals/series/range; `GET /api/session` (paged `limit=500&order=desc`
++ `cursor.next`, up to 10 pages) feeds rollups. Per-session project/task/identity derivation
+reuses The Floor's rules (`studiodashboard/floor.py`, `identity.py`): project from
+title-session → task `Project(s):` → title alias → location directory → parent → Studio fallback
+(unknown stays unassigned); task from a `T-…` id in the title or inherited from the parent;
+`studio` → **Ember**; project-session titles show the project label in `top_sessions`. No messages
+are fetched.
+
+**Payload shape:**
+
+```json
+{
+  "ok": true,
+  "available": true,
+  "status": "ok",
+  "error": null,
+  "generated_at": "2026-12-24T07:33:44Z",
+  "stale": false,
+  "last_success_at": "2026-12-24T07:33:44Z",
+  "ttl_seconds": 60,
+  "window": {"id": "all", "label": "All time", "is_all": true,
+             "from": "2026-05-20T19:57:37Z", "to": "2026-12-24T07:33:44Z",
+             "from_ms": 1779307057776, "to_ms": 1798097624368},
+  "sources": {
+    "stats": {"ok": true, "error": null},
+    "sessions": {"ok": true, "error": null, "pages": 4, "returned": 1032, "partial": false},
+    "optimizations": {"ok": true, "present": false, "error": null}
+  },
+  "totals": {
+    "tokens": {"input": 302160636, "output": 27618059, "reasoning": 23136213,
+               "cache_read": 12266581324, "cache_write": 29556543,
+               "total_input": 12598298503, "total": 12649052775},
+    "cost": 152.4664,
+    "sessions": 344, "subagents": 687, "prompts": 5311, "steps": 59986,
+    "tool_calls": {"total": 82886, "succeeded": 81239, "failed": 1645, "unfinished": 2},
+    "active_days": 78, "streak": 16,
+    "basis": "stats"
+  },
+  "cache": {
+    "hit_ratio": 0.976, "cache_read_share": 0.9698,
+    "cache_read": 12266581324, "cache_write": 29556543, "input_uncached": 302160636,
+    "estimated_input_saved_tokens": 12266581324
+  },
+  "by_agent": [
+    {"agent": "engineer", "name": "Engineer", "role": "Engineer", "icon": "wrench",
+     "colour": "#4f8cff", "sessions": 78, "cost": 1.9,
+     "tokens": {"input": 0, "output": 0, "reasoning": 0, "cache_read": 0,
+                "cache_write": 0, "total_input": 0, "total": 0}}
+  ],
+  "by_project": [
+    {"project": "demo", "label": "Demo", "matched": true, "sessions": 98, "cost": 1.85,
+     "tokens": {"input": 0, "output": 0, "reasoning": 0, "cache_read": 0,
+                "cache_write": 0, "total_input": 0, "total": 0}}
+  ],
+  "by_task": [
+    {"task_id": "T-20261224-101", "title": "Usage & Optimizations: …",
+     "project": "studio-dash", "project_label": "Studio Dashboard",
+     "sessions": 3, "cost": 0.12,
+     "tokens": {"input": 0, "output": 0, "reasoning": 0, "cache_read": 0,
+                "cache_write": 0, "total_input": 0, "total": 0}}
+  ],
+  "top_sessions": [
+    {"id": "ses_…", "title": "T-101 Usage plugin backend", "agent": "engineer",
+     "name": "Engineer", "role": "Engineer", "icon": "wrench", "colour": "#4f8cff",
+     "project": "studio-dash", "project_label": "Studio Dashboard",
+     "task_id": "T-20261224-101", "cost": 0.0143,
+     "tokens": {"input": 0, "output": 0, "reasoning": 0, "cache_read": 0,
+                "cache_write": 0, "total_input": 0, "total": 0},
+     "created_at": "2026-12-24T07:31:00Z", "updated_at": "2026-12-24T07:33:00Z"}
+  ],
+  "series": [{"date": "2026-12-23", "steps": 2193}, {"date": "2026-12-24", "steps": 2965}],
+  "optimizations": {"updated_at": null, "entries": [],
+                    "note": "no measured optimizations recorded yet"}
+}
+```
+
+- **Tokens object** (used in `totals.tokens` and every rollup/top session): `input`, `output`,
+  `reasoning`, `cache_read`, `cache_write`, `total_input` (= input + cache_read + cache_write),
+  `total` (= total_input + output + reasoning). Linux/UI may abbreviate; the backend never rounds
+  token counts. Costs are rounded to 4 decimals; ratios to 4 decimals.
+- **Cache efficiency (`cache`):** `hit_ratio = cache_read / (input + cache_read)`;
+  `cache_read_share = cache_read / total`; `input_uncached = input`;
+  `estimated_input_saved_tokens = cache_read` — an **estimate only** (1:1 token substitution; no
+  currency, no provider price table). `cache_write` is the cache-write token count.
+- **Rollups:** `by_agent` groups by raw OpenCode agent id (resolved through `identity.py`;
+  unknown ids keep their id, missing agent → `agent: null`, `name: "unknown"`); `by_project` groups
+  by derived project id with `project: null, label: "Unassigned", matched: false` for unknown; `by_task`
+  lists only sessions with a derived task (capped at 50 by cost; `project`/`project_label` = the most
+  common derived project for that task). `sessions` in a rollup counts session records from
+  `/api/session` (top-level + subagents), so it can exceed stats `totals.sessions` (top-level only).
+  All rollup lists sort by `cost` desc (then token total, then id). `top_sessions` keeps the 15
+  highest-cost session records. A `window` other than `all` passes `from=<start>` to the stats
+  endpoint and includes whole session records whose updated time is inside the window.
+- **Series:** `stats.activity` as sorted `{date, steps}` points (the sparkline data).
+- **Totals honesty (`totals.basis`):** `"stats"` when the stats endpoint answered. When stats
+  fails but sessions work the panel is `degraded`, `totals.basis = "sessions"` and totals are summed
+  from session records (sessions = records without `parentID`, subagents = records with `parentID`,
+  `active_days` = distinct updated dates; prompts/steps/tool calls/streak stay `0` and `series` is
+  `[]` because they are not derivable from sessions). When sessions fail but stats works the panel
+  is `degraded` with stats totals/series and empty rollups.
+- **Optimizations ledger** (`optimizations`): read live from
+  `$STUDIO_DIR/work/metrics/optimizations.json`:
+
+  ```json
+  {
+    "updated_at": "2026-12-24T01:00:00Z",
+    "entries": [
+      {
+        "id": "opt-20261224-floor-ttl",
+        "title": "Floor snapshot cache TTL 1s→30s",
+        "changed": "Floor collection cadence: 1 s live polling → 30 s snapshot reconcile",
+        "metric": "polls per minute",
+        "before": 60, "after": 2, "delta": -58, "unit": "polls/min",
+        "date": "2026-12-23",
+        "receipt": "a1b2c3d (T-20261224-001)"
+      }
+    ]
+  }
+  ```
+
+  Each entry: `{id, title, changed, metric, before, after, delta, unit, date, receipt}`. `before` /
+  `after` / `delta` are numbers or short strings, `unit` is the metric unit, `receipt` names the
+  commit/task/PR that proves it (string or list of strings). Only **real measured before/after**
+  entries belong here — no guessed multipliers, no prompts. Missing file (or empty `entries`) →
+  `entries: []` with `note: "no measured optimizations recorded yet"`; malformed JSON / wrong shape
+  / too large (>256 KiB) → `entries: []`, note + `sources.optimizations.ok: false` and
+  `status: "degraded"`; entries without any of `title`/`changed`/`metric` are skipped; capped at
+  200 entries; text is compacted, truncated and redacted.
+- **Honest states:** both OpenCode sources unavailable → `available: false, status: "unavailable"`,
+  redacted `error`, zero totals/empty rollups (or the last-known snapshot from
+  `usage-last.json` for the same window, marked `stale: true` with `last_success_at`; a corrupt
+  or oversized cache is ignored and a window never cached stays honest-zero). One source or the
+  optimizations ledger failing → `available: true, status: "degraded"` with `error` and
+  `sources.<x>.ok: false`. The optimizations ledger is always read from disk, even when OpenCode is
+  down.
+
+**UI (shipped) — Usage & Optimizations panel:** `studiodashboard/plugins/usage/static/` ships
+`panel.js` + `panel.css` and the pure, testable view model `usage-model.js`
+(`window.StudioUsage`, also `module.exports` for `node --test tests/js/usage.test.mjs`). The panel
+uses the shell's `ui.api` client only, loads its stylesheet with `ensureStyle` (no inline
+styles/scripts, no external assets, no `.style` mutation — bars, donut and sparkline are SVG
+geometry built from model helpers) and renders:
+
+- **Header + window selector** (`role="group"` buttons with `aria-pressed`): All time / Today
+  (UTC) / 7 days / 30 days → `GET /api/plugins/usage?window=<id>`; per-window client cache rendered
+  immediately then revalidated (request sequence guards stale responses); the shell Refresh button
+  calls `&refresh=1` and clears the client cache. The line under the selector shows the window
+  label, date range and `generated_at` (or `last known` time when stale); the panel also sets the
+  shell's "As of" stamp via `ctx.setAsOf`.
+- **KPI row:** cost (USD, OpenCode's own field, amber serif), total tokens (+ total input incl.
+  cache), sessions (+ subagents), steps (+ prompts), tool calls (ok · failed, failure rate and
+  unfinished in the title) and active days (+ streak). When `totals.basis === "sessions"` (stats
+  endpoint failed) steps, prompts, tool calls and streak render `—` with "not derivable from
+  session records" instead of a fake 0, and the degraded banner explains the basis.
+- **Tokens + cache:** stacked SVG composition bar + rows (cache read, input uncached, cache write,
+  output, reasoning; value + share). Cache efficiency block: SVG donut for `hit_ratio`, hit-ratio
+  formula, `cache_read_share`, and an **estimated** gold chip on `estimated_input_saved_tokens`
+  ("1:1 cache-read token estimate — never a dollar figure; no provider price table is used"), plus
+  cache write, uncached input and cache read share. Zero activity renders an honest empty note
+  (the zero-length donut arc is omitted so round caps don't paint a dot).
+- **Steps per day** SVG sparkline from `series` (`role="img"` + summary aria-label, first/last
+  dates and peak caption); empty series explains that stats are unavailable when degraded.
+- **Breakdowns** (by agent with identity icon/colour/role, by project incl. unassigned, by task
+  capped at 8 rows + "Show all N tasks" `aria-expanded` toggle): cost, tokens, sessions and a
+  relative cost bar per row; `by_task` titles are ellipsized with the full text in `title`, and a
+  note says rollups count whole session records (including subagents) and may differ from
+  headline totals.
+- **Top sessions** (highest cost first, up to 15; two columns ≥ 1000 px, one column on phone):
+  truncated title (`title` attr), agent identity chip, project/task chips, relative updated time,
+  cost and tokens. Long titles truncate, untitled sessions say "Untitled session".
+- **Optimizations ledger:** each measured entry shows title, `changed`, `metric`, before → after,
+  delta chip with unit, date and `receipt`; empty state shows the backend `note`
+  ("No measured optimizations recorded yet") with how to record entries in
+  `work/metrics/optimizations.json`; a malformed ledger shows "Optimizations ledger
+  unavailable — <error>" (never an empty list masquerading as "no optimizations").
+- **Honest states:** loading skeleton (sr-only `role="status"`), fetch-error card + Retry,
+  degraded banner listing each failed source and its real error (plus partial-rollups notes when
+  session pages were truncated and stats-basis notes when stats failed), unavailable card when
+  OpenCode is down (numbers hidden, ledger still read from disk), `stale` last-known banner
+  ("Showing last known usage from <time> — live refresh failed: …") with the saved snapshot still
+  shown (including saved rollups), and an honest zero-data note on a fresh install. Status chip
+  mirrors the state (Live / Degraded / Last known / Unavailable / Loading).
+
+Design: Studio dark-ink + amber presence language, tokens added to `styles.css`
+(`--usage-id-*` identity colours, `--usage-tok-*`, `--usage-bar-track`, `--usage-series-*`,
+`--usage-card-bg`, `--usage-cost-glow`, `--usage-donut-track`); phone-first grid (KPI cards 2-up
+with cost/active-days full width, stacked cards, 44 px window buttons/controls); desktop
+1280×900 layout with 3-up KPIs, tokens/cache and agent/project two-column grids; visible
+`:focus-visible` rings, polite `ctx.announce` on window/state changes, `role="img"` labels for
+charts, and a `prefers-reduced-motion` block disabling the live status-dot breathe and
+transitions. The shell top bar tightens tab padding between 761–1400 px and ellipsizes the As-of
+stamp so nine plugin tabs still fit beside Refresh at 1280 px. AA contrast pairs for the new
+surfaces are asserted in `tests/test_ui_static.py`; CSP/no-external/no-inline checks run over
+the new JS/CSS via the shared `_all_js()` / `_all_css()` audit.
+
 ### Core routes
 
 | Method | Path | Response |
@@ -256,6 +464,7 @@ repo files):
 | `status-last.json` | Status `DataCache` | Last successful `/api/status` payload (ledger, radar, open PRs, releases, appcast, deploy, disk) | none beyond the payload |
 | `release-stats.json` | Stats `DataCache` | Last successful Releases stats snapshot | none beyond the snapshot |
 | `floor-last.json` | `FloorService` | Last successful Floor collection (schema, `generated_at`, revision, identity version, activity limits, redacted `agents`) | ~2 MB (`FLOOR_LAST_MAX_BYTES`); an oversized snapshot skips the write and leaves the previous cache |
+| `usage-last.json` | `UsageService` | Last successful Usage payload per window (schema, `generated_at`, `windows.<id>`: window, totals, cache, rollups, top sessions, series) | 512 KB (`USAGE_LAST_MAX_BYTES`); an oversized snapshot skips the write and leaves the previous cache |
 
 **Stale semantics.** Successful refreshes write the cache atomically (temp file +
 `os.replace`) and keep it fresh in memory for the configured cache TTL (`DASH_CACHE_TTL`,
@@ -277,6 +486,12 @@ snapshot is served instead of an empty panel and is marked honestly:
   semantics are unchanged (a reset poll returns the same reset-shaped stale nodes, a
   normal poll returns no agents while unavailable). The next live success overwrites both
   the in-memory and disk cache.
+- **Usage:** when both OpenCode sources fail, `usage-last.json` supplies the last known
+  payload for the same window: `available: false, status: "unavailable", stale: true,
+  last_success_at: <saved generated_at>` with the saved totals/rollups/series (the optimizations
+  ledger is still live). A window that was never cached stays honest-zero (`stale: false`); a
+  corrupt, wrong-schema or oversized file is ignored. A fresh successful collection overwrites the
+  cache atomically (merging windows).
 - **Corrupt or missing cache:** behaves exactly as before — the panel reports
   `unavailable` with the source error, never fake data (`cache.source: "error"` for
   Status/Releases; empty agents with `stale: false` for The Floor). A corrupt
@@ -291,7 +506,7 @@ messages or secrets). Status/stats caches store the same redacted JSON their end
 return.
 
 **How to clear:** stop the dashboard and delete the cache files under `DASH_DATA_DIR`,
-e.g. `rm -f "$DASH_DATA_DIR/status-last.json" "$DASH_DATA_DIR/release-stats.json" "$DASH_DATA_DIR/floor-last.json"`
+e.g. `rm -f "$DASH_DATA_DIR/status-last.json" "$DASH_DATA_DIR/release-stats.json" "$DASH_DATA_DIR/floor-last.json" "$DASH_DATA_DIR/usage-last.json"`
 (or delete just the one you want to reset). They are recreated on the next successful
 refresh/collection; until then the pages degrade honestly as unavailable. Deleting them
 never touches the live dashboard's other runtime state.
@@ -300,7 +515,7 @@ never touches the live dashboard's other runtime state.
 
 ```sh
 python3 -m unittest discover -s tests -t .
-node --test tests/js/core.test.mjs tests/js/floor.test.mjs tests/js/floor-tasks.test.mjs
+node --test tests/js/core.test.mjs tests/js/floor.test.mjs tests/js/floor-tasks.test.mjs tests/js/usage.test.mjs
 python3 -m py_compile studiodashboard/*.py studiodashboard/plugins/*/backend.py
 ```
 
@@ -314,7 +529,29 @@ limit bypass, archived/missing agents excluded, stale/disk + reset feed keep ros
 malformed cache agents safe, task list snapshot: status classification, waiting/blocked
 rows, markdown strip/redaction, dedupe/sort/caps, cache + `tasks_rev`, feed exclusion,
 HTTP routes, particle overlay contract, Tasks rail model/UI contract, roster resting orbs
-model/layout/UI contract), Ask queue/streaming/stop/restart, decisions,
+model/layout/UI contract), Usage: window parsing/bounds (`all`/`today`/`7d`/`30d`, invalid → 400),
+token normalisation and cache ratios (zero-safe, dirty input), totals from stats and degraded
+totals derived from session records, per-agent (identity map: Ember etc.) / per-project
+(title-session, title alias, task Project(s), unknown → unassigned) / per-task (task-file header +
+parent inheritance) rollups, top sessions, series, window filtering + `from` passed to stats,
+session pagination + partial page failure, stats-only degraded and sessions-only degraded,
+unavailable honest zero, stale `usage-last.json` per window (corrupt/wrong-schema ignored),
+optimizations ledger valid/missing/malformed/empty (redaction, sanitising, list receipts), secret
+redaction in titles, cache TTL + `refresh=1` + short unavailable retry, API
+route/validation/registry, and PIN gate; Usage UI model helpers (`usage-model.js`,
+`tests/js/usage.test.mjs`): compact token/cost/percent/count formatting (never negative or NaN),
+window labels + date ranges, token shares/segments (tiny buckets stay visible, widths sum to the
+bar), donut arc geometry, series geometry/aria (sorting, single point, all-zero, empty), rollup
+rows + cost/token bar ratios, session rows/untitled fallback, identity colour mapping,
+optimization value/delta formatting (sign-honest, derived delta when omitted, string values),
+ledger model (measured entries, empty note, malformed source), source issues (stats/sessions
+partial/optimizations), and `describePayload` states (ok, degraded stats with session-basis `—`
+for non-derivable metrics, degraded/partial sessions, optimizations failure, unavailable fresh,
+stale last-known with saved rollups, `ok:false`, fresh-install empty, honest zero formulas); UI
+static contract in `tests/test_ui_static.py` (window selector + refetch, KPIs, tokens/cache
+"estimated" never dollars, series, breakdowns/show-all, top sessions, optimizations ledger, all
+honest states, CSS classes/tokens, phone/desktop media queries, reduced-motion, model purity, AA
+contrast pairs), Ask queue/streaming/stop/restart, decisions,
 actions (radar/sitrep/retry-ci), settings overview/validation, plugin
 host/capability/POST security, and static CSP/a11y/shell invariants. Tests use temp dirs
 and fake `opencode`/`gh`/`node` executables (atomic state writes + file lock in the fake
@@ -333,12 +570,13 @@ studiodashboard/
   status.py          # status collector (ledger, registry projects, optional signals, disk)
   ledger.py          # ledger.md table parsing
   floor.py           # The Floor collector (OpenCode activity, snapshot + feed, ledger task list, core roster, last-known cache)
+  usage.py           # Usage collector: OpenCode stats + session rollups, cache metrics, optimizations ledger
   identity.py        # dashboard identity map (agent id -> display name/role/icon/colour; incl. Viz)
   release_stats.py   # release stats snapshot (git tags/code + gh + generic README facts)
   cadence.py         # release gap/window math
   classify.py        # PR classification rules
   report.py          # Markdown report renderer + CLI
-  plugins/           # status, activity, releases, ask, floor (+ floor-particles.js, floor-tasks.js), decisions, actions, settings
+  plugins/           # status, activity, releases, ask, floor (+ floor-particles.js, floor-tasks.js), usage, decisions, actions, settings
   static/            # index.html, styles.css, core.js, app.js, ui.js, yourmove.js, favicon.svg
 tests/               # unittest suite + node tests (tests/js)
 ```

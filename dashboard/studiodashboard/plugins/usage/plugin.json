@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "id": "usage",
+  "name": "Usage",
+  "description": "Token usage, cost and cache efficiency from the read-only OpenCode API, with per-agent, per-project and per-task rollups plus the measured optimizations ledger.",
+  "version": "1.0.0",
+  "core": false,
+  "nav": {"label": "Usage", "order": 35, "icon": "clock"},
+  "panes": [
+    {"id": "usage", "title": "Usage & Optimizations", "kind": "usage", "order": 35}
+  ],
+  "capabilities": ["read"],
+  "settings_schema": []
+}
