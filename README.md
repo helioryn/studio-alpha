@@ -106,7 +106,9 @@ third-party runtime assets.
     activity feed, particle flow, quiet resting roster orbs for the core agents, and a
     running/waiting/backlog Tasks rail from the ledger), **Usage & Optimizations** (token
     usage/cost/cache efficiency, per-agent/project/task rollups and the measured
-    optimizations ledger), **Your move** (owner decisions), **Studio actions** (radar sweep,
+    optimizations ledger), **Monitor** (read-only local health: services, server load and
+    disks, agents & sessions, record hygiene and optional live surfaces, with history
+    sparklines), **Your move** (owner decisions), **Studio actions** (radar sweep,
     sitrep, retry failed CI on managed repos, audit), **Settings & access** (plugins,
     model/agent, cache TTL, capabilities, health, audit).
   - Everything is local, read-mostly and honest about unavailable sources.
@@ -177,8 +179,8 @@ rm -rf ~/studio-alpha ~/.config/studio-alpha ~/.local/share/studio-alpha
 
 ```sh
 cd dashboard
-python3 -m unittest discover -s tests -t .        # 258 tests
-node --test tests/js/core.test.mjs tests/js/floor.test.mjs tests/js/floor-tasks.test.mjs tests/js/usage.test.mjs   # 146 tests
+python3 -m unittest discover -s tests -t .        # 287 tests
+node --test tests/js/core.test.mjs tests/js/floor.test.mjs tests/js/floor-tasks.test.mjs tests/js/usage.test.mjs tests/js/monitor.test.mjs   # 156 tests
 python3 -m py_compile studiodashboard/*.py studiodashboard/plugins/*/backend.py
 cd ../studio && node scripts/check-registry.mjs    # accepts an empty registry
 ```

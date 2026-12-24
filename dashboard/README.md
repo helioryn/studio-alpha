@@ -40,14 +40,15 @@ PORT=4399 HOST=127.0.0.1 STUDIO_DIR=~/studio-alpha/studio python3 -m studiodashb
 | `PORT` | `4320` | TCP port (`0` picks a free port). |
 | `DASH_PIN` | unset | PIN gate. **Enforced when `HOST` is beyond loopback** (e.g. `0.0.0.0`). |
 | `STUDIO_DIR` | `~/studio-alpha/studio` | Studio control folder. Reads `work/ledger.md`, `work/radar-state.json`, `registry/projects.json`, `scripts/`. Writes `work/decisions.md` (append) and `work/inbox/owner-decisions/*.json`. |
-| `DASH_DATA_DIR` | `~/.local/share/studio-alpha` | Dashboard runtime data: `chat.json`, `audit.jsonl`, `settings.json`, `jobs/`, `release-stats.json`, last-known caches (`status-last.json`, `floor-last.json`, `usage-last.json`). |
+| `DASH_DATA_DIR` | `~/.local/share/studio-alpha` | Dashboard runtime data: `chat.json`, `audit.jsonl`, `settings.json`, `jobs/`, `release-stats.json`, last-known caches (`status-last.json`, `floor-last.json`, `usage-last.json`, `monitor-last.json`). |
 | `DASH_CACHE_TTL` | `120` | Default cache lifetime in seconds (overridable at runtime in Settings). |
 | `OPENCODE_BIN` | `~/.opencode/bin/opencode`, else `opencode` | OpenCode CLI used for Ask/Decisions/The Floor (argv only). |
 | `STUDIO_AGENT` | `studio` | Default OpenCode agent for dashboard sessions. |
 | `STUDIO_MODEL` | `auto` | `auto` = OpenCode's configured default model; or `provider/model[#variant]`. |
 | `STUDIO_RELEASE_REPO` | unset | `owner/name` for the Releases stats plugin. Unset → honest `not_configured`. |
 | `STUDIO_RELEASE_DIR` | unset | Local git checkout for the Releases stats plugin. |
-| `STUDIO_APPCAST_URL` | unset | Optional XML appcast feed shown in Status (unset → not configured). |
+| `STUDIO_SITE_URL` | unset | Optional site URL checked by Monitor's Live surfaces section (unset → no site check). |
+| `STUDIO_APPCAST_URL` | unset | Optional XML appcast feed shown in Status and checked by Monitor (unset → not configured). |
 | `STUDIO_DEPLOY_REPO` | unset | Optional GitHub repo for the Status deploy signal. |
 | `STUDIO_DEPLOY_WORKFLOW` | unset | Optional workflow name filter for the deploy signal. |
 | `ASK_TIMEOUT_SECONDS` | `600` | Per-reply timeout for Ask (1–3600). |
@@ -97,6 +98,7 @@ panel assets served at `/plugins/<id>/...` with a strict CSP).
 | `ask` | Ask the Master: chat thread backed by a dedicated OpenCode session (FIFO queue, streaming, stop) | read, wake-session |
 | `floor` | The Floor: live agent/session mesh of bare icon lanes (task/project, waiting state, word-driven shuttle, calm "No agents running at this time." empty state), quiet resting roster orbs for core agents (never buried in hubs), particle flow along parent edges, and a Tasks rail (running / waiting / backlog from the ledger) + incremental activity feed (read-only OpenCode API) | read |
 | `usage` | Usage & Optimizations: token usage, cost and cache efficiency from the read-only OpenCode API with per-agent / per-project / per-task rollups, top sessions, daily activity series and the measured optimizations ledger | read |
+| `monitor` | Monitor: read-only local health — services, server load/disks/processes, agents & sessions, records and optional live surfaces, with history sparklines | read |
 | `decisions` | Your move: answer Waiting-on-owner items; records decision + wakes the Master | read, write-studio, wake-session |
 | `actions` | Radar sweep, sitrep, retry failed CI (registry-managed repos), audit list | read, run-script, github-rerun |
 | `settings` | Core settings: plugins, model/agent, cache TTL, capabilities, health checks, overview, audit | read, settings |
@@ -217,6 +219,66 @@ and not Webmaster's teal).
     "rev": 47
   }
   ```
+
+### Monitor — `monitor` (capability `read`)
+
+Local health monitor as a read-only plugin (nav label **Monitor**, order 27, icon `shield-check`,
+pane kind `floor` order 27): services, server load/disks/processes/database, agents & sessions,
+record hygiene and optional live-surface checks. Naming is brand-neutral (UI copy says "the
+dashboard", "agents", "sessions", "services"; no old product names). Every section degrades
+independently and carries `status: good|warn|bad|unavailable`; every state renders as glyph +
+label + shape (✓ Good / ! Warning / ✕ Issue / ○ Unavailable), never colour alone.
+
+- **Route:** `GET /api/plugins/monitor` → `{ok, schema, generated_at, last_updated, available,
+  stale, status, error, poll: {interval_ms: 20000, cache_ttl_seconds: 15}, thresholds, history,
+  sections: {services, server, agents, records, surfaces}}` (`?refresh=1` bypasses the 15 s cache
+  and forces a fresh surface probe). Read-only: the only write is the bounded
+  `monitor-last.json` cache; live-surface checks are optional non-fatal HTTP HEADs.
+- **Services:** `systemctl --user show studio-alpha.service` (fallback: local `/api/health`
+  self-check when the port is known), failed user units (failed `.service` units are `bad`;
+  failed `.scope`/transient units are listed neutrally), recent journal lifecycle events (24 h,
+  ≤ 8), and parsed `ss -ltnp` LISTEN ports against an expected-port map (22 ssh, the dashboard
+  port/4320, 49374 opencode local, loopback-only listeners); unexpected public ports are `warn`.
+- **Server:** load average (1/5/15) vs CPU count (warn > 0.9×, bad > 1.5×), memory (warn ≥ 85 %,
+  bad ≥ 95 %) and swap (warn ≥ 50 %, bad ≥ 85 %), disks `/` + `/home` (warn ≥ 75 %, bad ≥ 90 %)
+  and `/tmp` (warn ≥ 70 %, bad ≥ 90 %), top CPU processes from `/proc` (interval CPU on repeat
+  collections, lifetime average on the first; long-running hog = ≥ 80 % for ≥ 10 min → warn,
+  bad at ≥ 95 %, ≥ 30 min or the known `python3 -c "while True …"` loop pattern), and the OpenCode
+  DB size (`~/.local/share/opencode/opencode.db`, WAL shown) + growth from history samples
+  (needs ≥ 30 s span; warn ≥ 250 MiB/h, bad ≥ 1 GiB/h).
+- **Agents & sessions:** read-only `opencode api GET /api/session` (latest 100, `order=desc`) and
+  `/api/session/active` — active/working/blocked/idle/error counts (never guesses idle when the
+  active source fails) — plus bounded context-window checks (active + recent sessions, ≤ 6,
+  `/api/experimental/session/<id>/context/usage`; warn ≥ 60 % / critical ≥ 80 % defaults).
+  Unavailable API degrades honestly to `warn` with the real error.
+- **Records:** read-only `$STUDIO_DIR/work/ledger.md` (active rows + waiting-on-owner + blocked
+  counts, `Last updated` age; waiting/blocked > 0 or ledger older than 24 h → `warn`), bounded
+  `$STUDIO_DIR/work/.tmp` entry/size/stale scan (stale > 48 h or total > 2 GiB → `warn`), and
+  `git -C <repo> worktree list --porcelain` for the workspace, optional `STUDIO_RELEASE_DIR`
+  checkout and the dashboard checkout (2 s timeout each; failures degrade to notes).
+- **Surfaces:** optional HEAD checks of `STUDIO_SITE_URL` (id `site`) and `STUDIO_APPCAST_URL`
+  (id `appcast`) (2 s timeout, concurrent, cached 5 min; HTTP error → `warn`, unreachable →
+  `unavailable`, never blocks the panel on failure). Unset → no live checks configured. GitHub
+  main CI is only displayed when a cached value exists — no `gh` subprocess is spawned here.
+- **History / last-known:** `monitor-last.json` (schema 1, `ring` of 60 compact samples
+  `{ts, epoch, overall, load1/5/15, cores, mem/swap/disk %, db_size, active_sessions, context_max,
+  failed_services, hogs}` + `last_snapshot`) written atomically at most every 30 s (512 KB cap).
+  On a failed collection the last-known snapshot is served with `available: false, stale: true`,
+  original `last_updated` and the error. The panel shows sparklines from `history` (load, memory,
+  disk, active sessions, max context; `role="img"` with aria labels) and "Collecting history…"
+  until ≥ 2 samples exist. Polls every 20 s and pauses while the tab is hidden; `onRefresh` forces
+  `?refresh=1`.
+- **Files:** `plugin.json`, `backend.py` (thin wrapper around `studiodashboard/monitor.py`),
+  `static/panel.js`, `static/monitor-model.js` (pure UMD formatting/sparkline/state model),
+  `static/panel.css` (tokens only; tables collapse to labelled cards at ≤ 600 px; reduced motion
+  disables animation/transition).
+- **Tests:** `tests/test_monitor.py` (thresholds, parsers for loadavg/meminfo/proc/ss/systemctl/
+  journal/worktrees/ledger/scratch, process scan + hog flags, full mocked collection, history ring
+  + write throttle + reload, stale fallback, surfaces TTL + unconfigured state, API route +
+  assets); `tests/js/monitor.test.mjs` (formatting, state metadata, sparkline geometry/aria, status
+  priority); `tests/test_ui_static.py` adds the Monitor manifest, CSP-safe panel/model, tokens,
+  AA contrast pairs, CSS budget, phone table collapse, reduced-motion and brand-neutral naming
+  checks.
 
 ### Usage — `usage` (capability `read`)
 
@@ -421,7 +483,7 @@ with cost/active-days full width, stacked cards, 44 px window buttons/controls);
 `:focus-visible` rings, polite `ctx.announce` on window/state changes, `role="img"` labels for
 charts, and a `prefers-reduced-motion` block disabling the live status-dot breathe and
 transitions. The shell top bar tightens tab padding between 761–1400 px and ellipsizes the As-of
-stamp so nine plugin tabs still fit beside Refresh at 1280 px. AA contrast pairs for the new
+stamp so ten plugin tabs still fit beside Refresh at 1280 px. AA contrast pairs for the new
 surfaces are asserted in `tests/test_ui_static.py`; CSP/no-external/no-inline checks run over
 the new JS/CSS via the shared `_all_js()` / `_all_css()` audit.
 
@@ -465,6 +527,7 @@ repo files):
 | `release-stats.json` | Stats `DataCache` | Last successful Releases stats snapshot | none beyond the snapshot |
 | `floor-last.json` | `FloorService` | Last successful Floor collection (schema, `generated_at`, revision, identity version, activity limits, redacted `agents`) | ~2 MB (`FLOOR_LAST_MAX_BYTES`); an oversized snapshot skips the write and leaves the previous cache |
 | `usage-last.json` | `UsageService` | Last successful Usage payload per window (schema, `generated_at`, `windows.<id>`: window, totals, cache, rollups, top sessions, series) | 512 KB (`USAGE_LAST_MAX_BYTES`); an oversized snapshot skips the write and leaves the previous cache |
+| `monitor-last.json` | `MonitorService` | Last Monitor payload (`last_snapshot`) + `ring` of up to 60 compact metric samples (ts, epoch, overall, load, memory/swap/disk %, db size, active sessions, max context, failed services, hogs) | 512 KB (`MONITOR_LAST_MAX_BYTES`); writes throttled to one per 30 s; oversized skips the write |
 
 **Stale semantics.** Successful refreshes write the cache atomically (temp file +
 `os.replace`) and keep it fresh in memory for the configured cache TTL (`DASH_CACHE_TTL`,
@@ -492,6 +555,12 @@ snapshot is served instead of an empty panel and is marked honestly:
   ledger is still live). A window that was never cached stays honest-zero (`stale: false`); a
   corrupt, wrong-schema or oversized file is ignored. A fresh successful collection overwrites the
   cache atomically (merging windows).
+- **Monitor:** on a failed collection (or restart while collection fails) the persisted
+  `monitor-last.json` `last_snapshot` is served with `available: false, stale: true`, the saved
+  `last_updated` and the error, keeping its sections and history ring for the UI's "Showing the
+  last known snapshot" banner. A corrupt/wrong-schema/oversized file is ignored
+  (`status: "unavailable", sections: {}`); section-level failures stay live and honest
+  (`unavailable` chips with the real error). A fresh success replaces the snapshot atomically.
 - **Corrupt or missing cache:** behaves exactly as before — the panel reports
   `unavailable` with the source error, never fake data (`cache.source: "error"` for
   Status/Releases; empty agents with `stale: false` for The Floor). A corrupt
@@ -506,7 +575,7 @@ messages or secrets). Status/stats caches store the same redacted JSON their end
 return.
 
 **How to clear:** stop the dashboard and delete the cache files under `DASH_DATA_DIR`,
-e.g. `rm -f "$DASH_DATA_DIR/status-last.json" "$DASH_DATA_DIR/release-stats.json" "$DASH_DATA_DIR/floor-last.json" "$DASH_DATA_DIR/usage-last.json"`
+e.g. `rm -f "$DASH_DATA_DIR/status-last.json" "$DASH_DATA_DIR/release-stats.json" "$DASH_DATA_DIR/floor-last.json" "$DASH_DATA_DIR/usage-last.json" "$DASH_DATA_DIR/monitor-last.json"`
 (or delete just the one you want to reset). They are recreated on the next successful
 refresh/collection; until then the pages degrade honestly as unavailable. Deleting them
 never touches the live dashboard's other runtime state.
@@ -515,7 +584,7 @@ never touches the live dashboard's other runtime state.
 
 ```sh
 python3 -m unittest discover -s tests -t .
-node --test tests/js/core.test.mjs tests/js/floor.test.mjs tests/js/floor-tasks.test.mjs tests/js/usage.test.mjs
+node --test tests/js/core.test.mjs tests/js/floor.test.mjs tests/js/floor-tasks.test.mjs tests/js/usage.test.mjs tests/js/monitor.test.mjs
 python3 -m py_compile studiodashboard/*.py studiodashboard/plugins/*/backend.py
 ```
 
@@ -551,7 +620,19 @@ stale last-known with saved rollups, `ok:false`, fresh-install empty, honest zer
 static contract in `tests/test_ui_static.py` (window selector + refetch, KPIs, tokens/cache
 "estimated" never dollars, series, breakdowns/show-all, top sessions, optimizations ledger, all
 honest states, CSS classes/tokens, phone/desktop media queries, reduced-motion, model purity, AA
-contrast pairs), Ask queue/streaming/stop/restart, decisions,
+contrast pairs), Monitor: thresholds (load/disk/memory/swap/context/DB growth/CPU hog + loop
+pattern), parsers (loadavg, meminfo, `/proc/<pid>/stat`, `/proc` scan + delta CPU, `ss -ltnp` +
+expected port map, systemctl show/failed units, journal events, worktree porcelain, ledger
+counts + updated timestamp, scratch scan), full mocked collection (services/server/agents/
+records/surfaces statuses, redaction, history ring, sparse DB growth), cache TTL + refresh
+bypass, history write throttling + ring cap + reload, surfaces cache/HTTP error/unreachable/
+unconfigured, stale last-known fallback, missing history fallback, agents partial/unavailable,
+ledger stale/missing, API route + registry + PIN gate + panel assets; Monitor UI model
+(`monitor-model.js`, `tests/js/monitor.test.mjs`): state/overall metadata, count/number/percent/
+bytes/duration/age/clock formatting (honest "—"), history extraction, sparkline geometry (gaps,
+flat series, bounds, area path) and aria text, status priority; static contract (manifest/
+order 27, CSP-safe panel, tokens, AA contrast pairs, CSS budget ≤ 14 KiB, table-to-card phone
+layout, reduced motion, brand-neutral copy), Ask queue/streaming/stop/restart, decisions,
 actions (radar/sitrep/retry-ci), settings overview/validation, plugin
 host/capability/POST security, and static CSP/a11y/shell invariants. Tests use temp dirs
 and fake `opencode`/`gh`/`node` executables (atomic state writes + file lock in the fake
@@ -571,12 +652,13 @@ studiodashboard/
   ledger.py          # ledger.md table parsing
   floor.py           # The Floor collector (OpenCode activity, snapshot + feed, ledger task list, core roster, last-known cache)
   usage.py           # Usage collector: OpenCode stats + session rollups, cache metrics, optimizations ledger
+  monitor.py         # Monitor collector: local services/server/agents/records/surfaces + history ring
   identity.py        # dashboard identity map (agent id -> display name/role/icon/colour; incl. Viz)
   release_stats.py   # release stats snapshot (git tags/code + gh + generic README facts)
   cadence.py         # release gap/window math
   classify.py        # PR classification rules
   report.py          # Markdown report renderer + CLI
-  plugins/           # status, activity, releases, ask, floor (+ floor-particles.js, floor-tasks.js), usage, decisions, actions, settings
+  plugins/           # status, activity, releases, ask, floor (+ floor-particles.js, floor-tasks.js), usage, monitor, decisions, actions, settings
   static/            # index.html, styles.css, core.js, app.js, ui.js, yourmove.js, favicon.svg
 tests/               # unittest suite + node tests (tests/js)
 ```
