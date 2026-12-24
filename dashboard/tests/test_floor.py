@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import tempfile
 import threading
 import time
 import unittest
@@ -725,6 +727,103 @@ class FloorServiceUnitTests(unittest.TestCase):
         service.snapshot(refresh=True)
         self.assertEqual(len(bridge.api_calls), api_count + 4)
 
+    def test_snapshot_tasks_cache_feed_exclusion_and_revision(self):
+        clock = [0.0]
+        service, bridge = self.build(
+            [make_session("ses_active")],
+            active={"ses_active": {"type": "running"}},
+            messages={"ses_active": [assistant([{"type": "text", "text": "tick"}])]},
+            clock=lambda: clock[0],
+        )
+        first = service.snapshot()
+        tasks = first["tasks"]
+        self.assertTrue(tasks["ok"])
+        self.assertTrue(tasks["available"])
+        self.assertIsNone(tasks["error"])
+        # Fixture ledger: T-1 in progress + 2 waiting-on-owner rows.
+        self.assertEqual(tasks["counts"], {"running": 1, "waiting": 2, "backlog": 0})
+        self.assertEqual(tasks["groups"]["running"][0]["id"], "T-1")
+        self.assertEqual(tasks["groups"]["running"][0]["section"], "active")
+        self.assertEqual(tasks["groups"]["running"][0]["projects"], ["demo"])
+        self.assertEqual(tasks["groups"]["running"][0]["owner"], "engineer")
+        self.assertEqual(
+            [item["id"] for item in tasks["groups"]["waiting"]],
+            ["waiting-2", "waiting-1"],
+        )
+        self.assertRegex(first["tasks_rev"], r"^[0-9a-f]{12}$")
+        rev = first["tasks_rev"]
+
+        # Task list is snapshot-only: the per-node feed never carries it.
+        feed = service.feed(since=None)
+        self.assertNotIn("tasks", feed)
+        self.assertNotIn("tasks_rev", feed)
+
+        # Ledger changed inside the ~5 s tasks cache window -> cached.
+        ledger = self.tmp / "work" / "ledger.md"
+        original = ledger.read_text(encoding="utf-8")
+        ledger.write_text(
+            original.replace(
+                "| T-1 | Sample control-plane task |",
+                "| T-2 | Second running task | studio-dash | engineer | in progress | next |\n"
+                "| T-1 | Sample control-plane task |",
+            ),
+            encoding="utf-8",
+        )
+        clock[0] = 1.5
+        second = service.snapshot()
+        self.assertEqual(second["tasks"]["counts"]["running"], 1)
+        self.assertEqual(second["tasks_rev"], rev)
+        self.assertEqual(second["tasks"]["updated_at"], tasks["updated_at"])
+
+        # After the tasks cache expires the new row appears and the revision changes.
+        clock[0] = floor.TASKS_CACHE_TTL + 0.5
+        third = service.snapshot()
+        self.assertEqual(third["tasks"]["counts"]["running"], 2)
+        self.assertNotEqual(third["tasks_rev"], rev)
+        self.assertEqual(
+            [item["id"] for item in third["tasks"]["groups"]["running"]], ["T-2", "T-1"]
+        )
+
+        # refresh=1 bypasses the tasks cache too.
+        ledger.write_text(
+            original.replace(
+                "| T-1 | Sample control-plane task |",
+                "| T-3 | Third running task | studio-dash | engineer | in progress | next |\n"
+                "| T-2 | Second running task | studio-dash | engineer | in progress | next |\n"
+                "| T-1 | Sample control-plane task |",
+            ),
+            encoding="utf-8",
+        )
+        refreshed = service.snapshot(refresh=True)
+        self.assertEqual(refreshed["tasks"]["counts"]["running"], 3)
+        self.assertNotEqual(refreshed["tasks_rev"], third["tasks_rev"])
+
+    def test_snapshot_tasks_are_redacted_and_missing_ledger_is_honest(self):
+        ledger = self.tmp / "work" / "ledger.md"
+        ledger.write_text(
+            "# Ledger\n\n## Active\n\n"
+            "| ID | Task | Projects | Owner | Status | Next step / link |\n"
+            "| --- | --- | --- | --- | --- | --- |\n"
+            "| T-20261224-001 | Leak supersecretvalue here | studio-dash | engineer | in progress | next |\n",
+            encoding="utf-8",
+        )
+        bridge = FakeBridge(sessions=[make_session("ses_one")])
+        services = fake_services(self.tmp, bridge, secrets=("supersecretvalue",))
+        service = floor.FloorService(services)
+        payload = services.redact_obj(service.snapshot())
+        self.assertNotIn("supersecretvalue", json.dumps(payload["tasks"]))
+
+        ledger.unlink()
+        missing_service = floor.FloorService(services)
+        missing = missing_service.snapshot(refresh=True)
+        self.assertTrue(missing["available"])  # OpenCode agents still fine
+        self.assertFalse(missing["tasks"]["ok"])
+        self.assertFalse(missing["tasks"]["available"])
+        self.assertEqual(missing["tasks"]["error"], "ledger not found")
+        self.assertEqual(
+            missing["tasks"]["groups"], {"running": [], "waiting": [], "backlog": []}
+        )
+
     def test_secrets_are_redacted_from_activity_title_and_errors(self):
         sessions = [
             make_session(
@@ -1168,6 +1267,391 @@ class ProjectTaskDerivationTests(unittest.TestCase):
         self.assertIn("[redacted", node["task"]["status"])
 
 
+class FloorTasksTests(unittest.TestCase):
+    """Ledger-derived task list (running / waiting / backlog) for the Floor snapshot."""
+
+    ACTIVE_HEADER = (
+        "| ID | Task | Projects | Owner | Status | Next step / link |\n"
+        "| --- | --- | --- | --- | --- | --- |\n"
+    )
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="sd-floor-tasks-")
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        install_studio_fixture(self.tmp)
+        self.ledger = self.tmp / "work" / "ledger.md"
+
+    def write_ledger(self, text: str) -> None:
+        self.ledger.write_text(text, encoding="utf-8")
+
+    def active_row(self, task_id, title, projects, owner, status):
+        return f"| {task_id} | {title} | {projects} | {owner} | {status} | next |\n"
+
+    def build(self, **kwargs):
+        return floor.build_floor_tasks(self.tmp, **kwargs)
+
+    def test_classification_across_status_keywords(self):
+        cases = {
+            "running": [
+                "in progress",
+                "in progress — merged slice A; paused later",
+                "in review",
+                "review-ready (green) — awaiting merge",
+                "building",
+                "dispatched",
+                "investigating",
+                "PR #13 opened — reviewer dispatched",
+            ],
+            "waiting": [
+                "waiting",
+                "blocked",
+                "on hold — v1.2.0 reverted",
+                "awaiting owner",
+                "paused",
+                "blocked by CI",
+            ],
+            "backlog": [
+                "queued",
+                "queued (next sprint)",
+                "backlog (amber; owner direction)",
+                "planned (green, docs only)",
+                "proposal only",
+                "idea / discussion — analysis only",
+                "discussing with owner",
+                "not approved yet",
+                "audit complete; slices queued",
+            ],
+            "ignore": [
+                "done — all local CI green",
+                "merged — PR #1",
+                "merged + live — PR #12 (reviewer APPROVE; in progress notes)",
+                "closed 2026-12-24 — verified",
+                "dropped — old design replaced",
+                "verified",
+                "rejected",
+                "Phase 0 merged (fe1f415)",
+            ],
+        }
+        for expected, statuses in cases.items():
+            for status in statuses:
+                with self.subTest(expected=expected, status=status):
+                    self.assertEqual(floor.classify_task_status(status), expected)
+        for ambiguous in (
+            "",
+            "   ",
+            "fixed — something happened",
+            "mystery status",
+            "queued and blocked",
+            "phase x — merged and in progress",
+        ):
+            with self.subTest(ambiguous=ambiguous):
+                self.assertIsNone(floor.classify_task_status(ambiguous))
+
+    def test_active_rows_groups_ignore_malformed_and_item_shape(self):
+        rows = "".join(
+            [
+                self.active_row("T-20261224-001", "**Bold** task with `code`", "demo, site", "engineer", "in progress"),
+                self.active_row("T-20261224-002", "Reviewer dispatched task", "site (later demo UI)", "uiux/reviewer", "PR opened — reviewer dispatched"),
+                self.active_row("T-20261224-003", "Blocked task", "demo / CI", "webmaster", "blocked"),
+                self.active_row("T-20261224-004", "Held task", "demo, studio", "studio", "on hold — paused"),
+                self.active_row("T-20261224-005", "Queued task", "unknownproj, lab", "engineer", "queued (next sprint)"),
+                self.active_row("T-20261224-006", "Proposal task", "studio", "studio", "discussing with owner — proposal only"),
+                self.active_row("T-20261224-007", "Merged task", "demo", "engineer", "merged — reviewer APPROVE; next in progress"),
+                self.active_row("T-20261224-008", "Done task", "demo", "engineer", "done — all green"),
+                self.active_row("T-20261224-009", "Dropped task", "site", "webmaster", "dropped — superseded"),
+                self.active_row("T-20261224-010", "Fixed task", "demo", "engineer", "fixed — mystery status"),
+                "| | Empty id | demo | engineer | in progress | next |\n",
+                "| T-20261224-011 | | demo | engineer | in progress | next |\n",
+                "| T-20261224-012 | Short row |\n",
+                "| ID | Task | Projects | Owner | Status | Next step / link |\n",
+            ]
+        )
+        self.write_ledger(f"# Ledger\n\n## Active\n\n{self.ACTIVE_HEADER}{rows}\n")
+        payload = self.build()
+        self.assertTrue(payload["ok"])
+        self.assertTrue(payload["available"])
+        self.assertIsNone(payload["error"])
+        self.assertRegex(payload["updated_at"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+        self.assertEqual(payload["counts"], {"running": 2, "waiting": 2, "backlog": 2})
+        self.assertEqual(
+            [item["id"] for item in payload["groups"]["running"]],
+            ["T-20261224-002", "T-20261224-001"],
+        )
+        self.assertEqual(
+            [item["id"] for item in payload["groups"]["waiting"]],
+            ["T-20261224-004", "T-20261224-003"],
+        )
+        self.assertEqual(
+            [item["id"] for item in payload["groups"]["backlog"]],
+            ["T-20261224-006", "T-20261224-005"],
+        )
+        expected_keys = {"id", "title", "projects", "owner", "status", "section"}
+        for group, items in payload["groups"].items():
+            for item in items:
+                self.assertEqual(set(item), expected_keys, (group, item))
+                self.assertEqual(item["section"], "active")
+        by_id = {item["id"]: item for items in payload["groups"].values() for item in items}
+        first = by_id["T-20261224-001"]
+        self.assertEqual(first["title"], "Bold task with code")
+        self.assertEqual(first["projects"], ["demo", "site"])
+        self.assertEqual(first["owner"], "engineer")
+        self.assertEqual(first["status"], "in progress")
+        self.assertEqual(by_id["T-20261224-002"]["projects"], ["site"])
+        self.assertEqual(by_id["T-20261224-003"]["projects"], ["demo"])
+        self.assertEqual(by_id["T-20261224-004"]["projects"], ["demo", "studio"])
+        self.assertEqual(by_id["T-20261224-005"]["projects"], ["lab"])
+        # Ignored, ambiguous and malformed rows never appear.
+        for absent in ("T-20261224-007", "T-20261224-008", "T-20261224-009", "T-20261224-010", "T-20261224-011", "T-20261224-012"):
+            self.assertNotIn(absent, by_id)
+
+    def test_waiting_on_owner_and_blocked_tables(self):
+        self.write_ledger(
+            """# Ledger
+
+## Active
+
+| ID | Task | Projects | Owner | Status | Next step / link |
+| --- | --- | --- | --- | --- | --- |
+| T-20261224-001 | Running task | studio-dash | engineer | in progress | next |
+
+## Waiting on owner
+
+| ID | Question | Projects | Risk | Asked | Next step |
+| --- | --- | --- | --- | --- | --- |
+| — | **Security H-1 (High):** do the [thing](https://example.com/x) | demo / CI | amber (CI/infra + security) | 2026-12-24 | next |
+| T-3 | Explicit decision row | site | question | 2026-12-23 | next |
+| — | Second generated question | studio-dash | amber | 2026-12-23 | next |
+
+## Blocked
+
+| ID | Task | Projects | Blocked by | Next step |
+| --- | --- | --- | --- | --- |
+| _None._ | | | | |
+| — | Blocked thing **now** | demo | owner decision on key | next |
+| T-20261224-099 | Other blocked task | site | merge gate | |
+| — | | | missing title | |
+"""
+        )
+        payload = self.build()
+        waiting = payload["groups"]["waiting"]
+        self.assertEqual(payload["counts"], {"running": 1, "waiting": 5, "backlog": 0})
+        by_id = {item["id"]: item for item in waiting}
+        self.assertEqual(
+            set(by_id),
+            {"waiting-1", "waiting-2", "T-3", "blocked-1", "T-20261224-099"},
+        )
+        first = by_id["waiting-1"]
+        self.assertEqual(first["title"], "Security H-1 (High): do the thing")
+        self.assertEqual(first["projects"], ["demo"])
+        self.assertEqual(first["owner"], "owner")
+        self.assertEqual(first["status"], "amber (CI/infra + security)")
+        self.assertEqual(first["section"], "waiting")
+        self.assertEqual(by_id["T-3"]["section"], "waiting")
+        self.assertEqual(by_id["waiting-2"]["title"], "Second generated question")
+        blocked = by_id["blocked-1"]
+        self.assertEqual(blocked["title"], "Blocked thing now")
+        self.assertEqual(blocked["status"], "blocked by: owner decision on key")
+        self.assertEqual(blocked["owner"], "")
+        self.assertEqual(blocked["section"], "blocked")
+        self.assertEqual(blocked["projects"], ["demo"])
+        self.assertEqual(by_id["T-20261224-099"]["status"], "blocked by: merge gate")
+        # Deterministic order: id descending (then source).
+        ids = [item["id"] for item in waiting]
+        self.assertEqual(ids, sorted(ids, reverse=True))
+
+    def test_markdown_stripped_truncated_and_redacted(self):
+        long_title = "word " * 60
+        long_status = "in progress — " + ("detail " * 40)
+        long_owner = "engineer/" * 20
+        self.write_ledger(
+            "# Ledger\n\n## Active\n\n"
+            + self.ACTIVE_HEADER
+            + f"| T-20261224-001 | See [docs](https://example.com/x?token=abc) and <a href=\"https://evil.example\">HTML</a>, **bold**, *ital* and `code`\\nplus https://bare.example/secret and token supersecret | studio-dash | {long_owner} | {long_status} | next |\n"
+            + f"| T-20261224-002 | {long_title} | studio-dash | engineer | in progress | next |\n"
+        )
+        payload = self.build(redact=lambda value: value.replace("supersecret", "[redacted]"))
+        by_id = {item["id"]: item for item in payload["groups"]["running"]}
+        stripped = by_id["T-20261224-001"]
+        self.assertIn("See docs and", stripped["title"])
+        self.assertIn("HTML", stripped["title"])
+        self.assertIn("bold", stripped["title"])
+        self.assertIn("ital", stripped["title"])
+        self.assertIn("code", stripped["title"])
+        self.assertIn("[redacted]", stripped["title"])
+        dumped = json.dumps(payload)
+        for forbidden in (
+            "http://",
+            "https://",
+            "example.com",
+            "bare.example",
+            "supersecret",
+            "<a",
+            "`",
+            "**",
+        ):
+            self.assertNotIn(forbidden, dumped)
+        self.assertNotIn("\n", stripped["title"])
+        self.assertLessEqual(len(stripped["title"]), floor.MAX_TASK_TITLE_CHARS)
+        self.assertLessEqual(len(stripped["status"]), floor.MAX_TASK_STATUS_CHARS)
+        self.assertLessEqual(len(stripped["owner"]), floor.MAX_TASK_OWNER_CHARS)
+        self.assertTrue(stripped["status"].endswith("…"))
+        self.assertTrue(stripped["owner"].endswith("…"))
+        long_item = by_id["T-20261224-002"]
+        self.assertLessEqual(len(long_item["title"]), floor.MAX_TASK_TITLE_CHARS)
+        self.assertTrue(long_item["title"].endswith("…"))
+        self.assertLessEqual(len(long_item["status"]), floor.MAX_TASK_STATUS_CHARS)
+
+    def test_missing_unreadable_and_empty_ledger(self):
+        self.ledger.unlink()
+        missing = self.build()
+        self.assertFalse(missing["ok"])
+        self.assertFalse(missing["available"])
+        self.assertEqual(missing["error"], "ledger not found")
+        self.assertEqual(missing["counts"], {"running": 0, "waiting": 0, "backlog": 0})
+        self.assertEqual(
+            missing["groups"], {"running": [], "waiting": [], "backlog": []}
+        )
+        self.assertRegex(missing["updated_at"], r"^\d{4}-\d{2}-\d{2}T")
+
+        self.write_ledger("# Ledger\n")
+        with mock.patch.object(Path, "open", side_effect=OSError("permission denied")):
+            unreadable = self.build()
+        self.assertFalse(unreadable["ok"])
+        self.assertFalse(unreadable["available"])
+        self.assertEqual(unreadable["error"], "cannot read ledger")
+        self.assertEqual(unreadable["groups"], {"running": [], "waiting": [], "backlog": []})
+
+        self.write_ledger("")
+        empty = self.build()
+        self.assertTrue(empty["ok"])
+        self.assertTrue(empty["available"])
+        self.assertIsNone(empty["error"])
+        self.assertEqual(empty["counts"], {"running": 0, "waiting": 0, "backlog": 0})
+        self.assertEqual(empty["groups"], {"running": [], "waiting": [], "backlog": []})
+
+        self.write_ledger("# Ledger\n\nNothing pending here.\n")
+        no_tables = self.build()
+        self.assertTrue(no_tables["ok"])
+        self.assertTrue(no_tables["available"])
+        self.assertEqual(no_tables["counts"], {"running": 0, "waiting": 0, "backlog": 0})
+
+    def test_caps_and_deterministic_sort(self):
+        rows = "".join(
+            self.active_row(
+                f"T-20260101-{i:03d}", f"Task {i}", "demo", "engineer", "in progress"
+            )
+            for i in range(1, 61)
+        )
+        self.write_ledger(f"# Ledger\n\n## Active\n\n{self.ACTIVE_HEADER}{rows}\n")
+        payload = self.build()
+        running = payload["groups"]["running"]
+        self.assertEqual(payload["counts"]["running"], 60)
+        self.assertEqual(len(running), floor.MAX_TASKS_PER_GROUP)
+        self.assertEqual(running[0]["id"], "T-20260101-060")
+        self.assertEqual(running[-1]["id"], "T-20260101-011")
+        self.assertEqual(
+            [item["id"] for item in running],
+            sorted((item["id"] for item in running), reverse=True),
+        )
+        again = self.build()
+        self.assertEqual(floor.tasks_revision(payload), floor.tasks_revision(again))
+
+    def test_generated_ids_sort_numerically(self):
+        waiting_rows = "".join(
+            f"| — | Question {i} | demo | question | 2026-12-23 | next |\n"
+            for i in range(1, 13)
+        )
+        blocked_rows = "".join(
+            f"| — | Blocked {i} | demo | reason {i} | next |\n"
+            for i in range(1, 12)
+        )
+        self.write_ledger(
+            "# Ledger\n\n## Waiting on owner\n\n"
+            "| ID | Question | Projects | Risk | Asked | Next step |\n"
+            "| --- | --- | --- | --- | --- | --- |\n"
+            f"{waiting_rows}\n## Blocked\n\n"
+            "| ID | Task | Projects | Blocked by | Next step |\n"
+            "| --- | --- | --- | --- | --- |\n"
+            f"{blocked_rows}"
+        )
+        payload = self.build()
+        ids = [item["id"] for item in payload["groups"]["waiting"]]
+        self.assertEqual(
+            ids,
+            [f"waiting-{n}" for n in range(12, 0, -1)]
+            + [f"blocked-{n}" for n in range(11, 0, -1)],
+        )
+        self.assertLess(ids.index("waiting-10"), ids.index("waiting-9"))
+        self.assertLess(ids.index("blocked-10"), ids.index("blocked-9"))
+        self.assertEqual(payload["counts"]["waiting"], 23)
+
+    def test_ledger_read_cap_and_invalid_utf8(self):
+        # Oversized ledger degrades honestly instead of being half-parsed.
+        self.write_ledger("# Ledger\n\n" + "x" * 500)
+        with mock.patch.object(floor, "LEDGER_READ_BYTES", 200):
+            too_large = self.build()
+        self.assertFalse(too_large["ok"])
+        self.assertFalse(too_large["available"])
+        self.assertEqual(too_large["error"], "ledger too large")
+        self.assertEqual(too_large["counts"], {"running": 0, "waiting": 0, "backlog": 0})
+        self.assertEqual(too_large["groups"], {"running": [], "waiting": [], "backlog": []})
+
+        # Exactly at the cap is still read.
+        ledger_text = (
+            "# Ledger\n\n## Active\n\n"
+            + self.ACTIVE_HEADER
+            + self.active_row("T-20261224-001", "Fits", "demo", "engineer", "in progress")
+        )
+        raw = ledger_text.encode("utf-8")
+        self.ledger.write_bytes(raw)
+        with mock.patch.object(floor, "LEDGER_READ_BYTES", len(raw)):
+            fits = self.build()
+        self.assertTrue(fits["ok"])
+        self.assertEqual(fits["counts"]["running"], 1)
+
+        # Invalid UTF-8 bytes are replaced rather than failing the whole ledger.
+        bad_utf8 = (
+            "# Ledger\n\n## Active\n\n"
+            + self.ACTIVE_HEADER
+            + "| T-20261224-002 | Bad \xff byte task | demo | engineer | in progress | next |\n"
+        )
+        self.ledger.write_bytes(bad_utf8.encode("latin-1"))
+        found = self.build()
+        self.assertTrue(found["ok"])
+        self.assertTrue(found["available"])
+        self.assertIsNone(found["error"])
+        self.assertEqual(found["counts"]["running"], 1)
+        self.assertEqual(found["groups"]["running"][0]["title"], "Bad \ufffd byte task")
+
+    def test_duplicate_rows_deduped_and_stable_generated_ids(self):
+        row = self.active_row("T-20261224-001", "Same task", "demo", "engineer", "in progress")
+        renamed = self.active_row("T-20261224-001", "Same id new title", "demo", "engineer", "in progress")
+        waiting = (
+            "| — | First question | demo | question | 2026-12-23 | next |\n"
+            "| — | Second question | demo | question | 2026-12-23 | next |\n"
+        )
+        self.write_ledger(
+            f"# Ledger\n\n## Active\n\n{self.ACTIVE_HEADER}{row}{row}{renamed}\n"
+            "## Waiting on owner\n\n"
+            "| ID | Question | Projects | Risk | Asked | Next step |\n"
+            "| --- | --- | --- | --- | --- | --- |\n"
+            f"{waiting}"
+        )
+        payload = self.build()
+        self.assertEqual(payload["counts"]["running"], 2)
+        self.assertEqual(
+            [item["title"] for item in payload["groups"]["running"]],
+            ["Same task", "Same id new title"],
+        )
+        self.assertEqual(
+            [item["id"] for item in payload["groups"]["waiting"]],
+            ["waiting-2", "waiting-1"],
+        )
+        again = self.build()
+        self.assertEqual(payload["groups"], again["groups"])
+
+
 class FloorApiTests(ControlTestCase):
     def _floor_config(self, *, text="Hello floor", active=None, sessions=None, messages=None):
         sessions = sessions if sessions is not None else [
@@ -1310,6 +1794,46 @@ class FloorApiTests(ControlTestCase):
         self.assertFalse(by_id["ses_not_listed"]["listed"])
         self.assertTrue(by_id["ses_not_listed"]["active"])
         self.assertEqual(by_id["ses_not_listed"]["state"], "working")
+
+    def test_snapshot_includes_ledger_tasks_and_feed_omits_them(self):
+        self.fakes.write_config("opencode", self._floor_config())
+        _, port = self.start_server()
+        code, payload = self.get_json(port, "/api/plugins/floor")
+        self.assertEqual(code, 200, payload)
+        tasks = payload["tasks"]
+        self.assertTrue(tasks["ok"])
+        self.assertTrue(tasks["available"])
+        self.assertEqual(tasks["counts"], {"running": 1, "waiting": 2, "backlog": 0})
+        self.assertEqual(tasks["groups"]["running"][0]["id"], "T-1")
+        self.assertEqual(
+            set(tasks["groups"]["running"][0]),
+            {"id", "title", "projects", "owner", "status", "section"},
+        )
+        self.assertEqual(
+            [item["id"] for item in tasks["groups"]["waiting"]], ["waiting-2", "waiting-1"]
+        )
+        self.assertEqual(tasks["groups"]["waiting"][0]["owner"], "owner")
+        self.assertRegex(payload["tasks_rev"], r"^[0-9a-f]{12}$")
+
+        code, feed = self.get_json(port, "/api/plugins/floor/feed")
+        self.assertEqual(code, 200, feed)
+        self.assertNotIn("tasks", feed)
+        self.assertNotIn("tasks_rev", feed)
+
+    def test_snapshot_tasks_unavailable_when_ledger_missing(self):
+        self.fakes.write_config("opencode", self._floor_config())
+        (self.studio / "work" / "ledger.md").unlink()
+        _, port = self.start_server()
+        code, payload = self.get_json(port, "/api/plugins/floor")
+        self.assertEqual(code, 200, payload)
+        self.assertTrue(payload["available"])
+        tasks = payload["tasks"]
+        self.assertFalse(tasks["ok"])
+        self.assertFalse(tasks["available"])
+        self.assertEqual(tasks["error"], "ledger not found")
+        self.assertEqual(tasks["counts"], {"running": 0, "waiting": 0, "backlog": 0})
+        self.assertEqual(tasks["groups"], {"running": [], "waiting": [], "backlog": []})
+        self.assertRegex(payload["tasks_rev"], r"^[0-9a-f]{12}$")
 
     def test_floor_routes_are_pin_gated(self):
         self.fakes.write_config("opencode", self._floor_config())

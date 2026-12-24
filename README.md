@@ -103,7 +103,7 @@ third-party runtime assets.
     size at tags, and generic README facts — intro line, platforms badge, section headings,
     feature-table bullets and word count — plus a Markdown report, for a configured repo and
     checkout), **Ask the Master** (OpenCode chat), **The Floor** (live agent mesh and
-    activity feed), **Your move** (owner decisions), **Studio actions** (radar sweep,
+    activity feed, particle flow, and a running/waiting/backlog Tasks rail from the ledger), **Your move** (owner decisions), **Studio actions** (radar sweep,
     sitrep, retry failed CI on managed repos, audit), **Settings & access** (plugins,
     model/agent, cache TTL, capabilities, health, audit).
   - Everything is local, read-mostly and honest about unavailable sources.
@@ -173,8 +173,8 @@ rm -rf ~/studio-alpha ~/.config/studio-alpha ~/.local/share/studio-alpha
 
 ```sh
 cd dashboard
-python3 -m unittest discover -s tests -t .        # 198 tests
-node --test tests/js/core.test.mjs tests/js/floor.test.mjs   # 86 tests
+python3 -m unittest discover -s tests -t .        # 213 tests
+node --test tests/js/core.test.mjs tests/js/floor.test.mjs tests/js/floor-tasks.test.mjs   # 117 tests
 python3 -m py_compile studiodashboard/*.py studiodashboard/plugins/*/backend.py
 cd ../studio && node scripts/check-registry.mjs    # accepts an empty registry
 ```

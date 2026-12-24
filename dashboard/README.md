@@ -95,7 +95,7 @@ panel assets served at `/plugins/<id>/...` with a strict CSP).
 | `activity` | Recent activity river: radar sweeps, active tasks, decisions, audit log | read |
 | `releases` | Release stats for the configured repo/checkout: tags/cadence (first tag from git), PR categories, issues, code size by extension, generic README facts (intro, platform badge, sections, feature bullets, word count), Markdown report | read |
 | `ask` | Ask the Master: chat thread backed by a dedicated OpenCode session (FIFO queue, streaming, stop) | read, wake-session |
-| `floor` | The Floor: live agent/session mesh of bare icon lanes (task/project, waiting state, word-driven shuttle, calm "No agents running at this time." empty state) + incremental activity feed (read-only OpenCode API) | read |
+| `floor` | The Floor: live agent/session mesh of bare icon lanes (task/project, waiting state, word-driven shuttle, calm "No agents running at this time." empty state), particle flow along parent edges, and a Tasks rail (running / waiting / backlog from the ledger) + incremental activity feed (read-only OpenCode API) | read |
 | `decisions` | Your move: answer Waiting-on-owner items; records decision + wakes the Master | read, write-studio, wake-session |
 | `actions` | Radar sweep, sitrep, retry failed CI (registry-managed repos), audit list | read, run-script, github-rerun |
 | `settings` | Core settings: plugins, model/agent, cache TTL, capabilities, health checks, overview, audit | read, settings |
@@ -106,6 +106,49 @@ each manifest and enforced by the plugin host; plugin routes are namespaced
 `POST` requires JSON content-type, same-origin `Origin` (when sent), a bounded body, and
 is rate-limited per IP. Subprocesses are argv-only (never a shell), bounded by a timeout
 and killed by process group on timeout/shutdown.
+
+### The Floor — snapshot `tasks` / `tasks_rev`
+
+The Floor snapshot adds a read-only task list built from `$STUDIO_DIR/work/ledger.md`
+(cached ~5 s, bypassed by `refresh=1`); it is **snapshot-only** and never included in
+`/feed` (the snapshot refresh covers it; the client preserves it across feed merges):
+
+```json
+"tasks_rev": "<12-hex sha256 of the task list content>",
+"tasks": {
+  "ok": true, "available": true, "error": null, "updated_at": "2026-12-24T03:26:59Z",
+  "counts": {"running": 1, "waiting": 2, "backlog": 0},
+  "groups": {
+    "running": [{"id": "T-20261224-001", "title": "…", "projects": ["demo"], "owner": "engineer", "status": "in progress — …", "section": "active"}],
+    "waiting": [{"id": "waiting-1", "title": "…", "projects": ["demo"], "owner": "owner", "status": "amber", "section": "waiting"}],
+    "backlog": []
+  }
+}
+```
+
+- **Classification:** Active rows are classified from the Status cell (leading status phrase
+  first, then the whole cell): running (`in progress` / `in review` / `review` / `building` /
+  `dispatched` / `investigating`), waiting (`waiting` / `blocked` / `on hold` / `awaiting` /
+  `paused`), backlog (`queued` / `backlog` / `planned` / `proposal` / `idea(s)` / `discussing`
+  / `not approved`); ignored (`done` / `merged` / `dropped` / `verified` / `closed` /
+  `rejected`). Ambiguous or unmatched rows are skipped, never guessed. `Waiting on owner` and
+  `Blocked` table rows join the waiting group with stable `waiting-N` / `blocked-N` ids.
+- **Text + projects + caps:** titles/status/owner are flattened plain text, redacted and
+  truncated; `projects` are normalised through the user's `registry/projects.json` ids/aliases
+  (unknown ids stay as-is when the registry is absent); duplicate rows collapse; ids sort
+  descending naturally (numeric suffixes compare as numbers); at most 50 rows per group
+  (`MAX_TASKS_PER_GROUP`) while `counts` keep true totals (capped groups show "Showing X of Y").
+  Ledger reads are capped at 1 MiB (`LEDGER_READ_CAP`). Missing/unreadable ledger →
+  `ok: false, available: false, error: "ledger not found" | "cannot read ledger"`, zero counts.
+- **UI:** the Tasks rail (`plugins/floor/static/floor-tasks.js` pure helpers +
+  `panel.js`/`panel.css`) sits in its own column outside the SVG stage and particle canvas:
+  desktop 296 px expanded / 56 px collapsed tab, phone collapsed one-line summary; groups
+  Running/Waiting/Backlog with group empty labels, per-row id/project chips/title/owner/status,
+  task detail sheet using the shared floor sheet, honest unavailable/loading/last-known states,
+  ≥44 px targets, polite announcements on real count changes, reduced-motion support. The
+  particle overlay (`floor-particles.js`, pure model + canvas) flows along existing
+  `parent_id` edges with density/speed driven by the child's real state and a static dot frame
+  under reduced motion or when stale. No extra polling; self-only assets, strict CSP.
 
 ### Core routes
 
@@ -138,16 +181,20 @@ under `DASH_DATA_DIR` and in `$STUDIO_DIR/work/`.
 
 ```sh
 python3 -m unittest discover -s tests -t .
-node --test tests/js/core.test.mjs tests/js/floor.test.mjs
+node --test tests/js/core.test.mjs tests/js/floor.test.mjs tests/js/floor-tasks.test.mjs
 python3 -m py_compile studiodashboard/*.py studiodashboard/plugins/*/backend.py
 ```
 
 Tests cover config/PIN, redaction/argv runner/settings store/audit/rate limits, ledger
 parsing, release stats + Markdown report, model catalogue/default model, The Floor
-(identity map, activity extraction, snapshot/feed deltas, project/task derivation, HTTP
-routes), Ask queue/streaming/stop/restart, decisions, actions (radar/sitrep/retry-ci),
-settings overview/validation, plugin host/capability/POST security, and static CSP/a11y/
-shell invariants. Tests use temp dirs and fake `opencode`/`gh`/`node` executables.
+(identity map, activity extraction, snapshot/feed deltas, project/task derivation, task
+list snapshot: status classification, waiting/blocked rows, markdown strip/redaction,
+dedupe/sort/caps, cache + `tasks_rev`, feed exclusion, HTTP routes, particle overlay
+contract, Tasks rail model/UI contract), Ask queue/streaming/stop/restart, decisions,
+actions (radar/sitrep/retry-ci), settings overview/validation, plugin
+host/capability/POST security, and static CSP/a11y/shell invariants. Tests use temp dirs
+and fake `opencode`/`gh`/`node` executables (atomic state writes + file lock in the fake
+opencode wrapper).
 
 ## Layout
 
@@ -161,13 +208,13 @@ studiodashboard/
   server.py          # stdlib HTTP server, PIN gate, static serving
   status.py          # status collector (ledger, registry projects, optional signals, disk)
   ledger.py          # ledger.md table parsing
-  floor.py           # The Floor collector (OpenCode activity, snapshot + feed)
+  floor.py           # The Floor collector (OpenCode activity, snapshot + feed, ledger task list)
   identity.py        # dashboard identity map (agent id -> display name/role/icon/colour)
   release_stats.py   # release stats snapshot (git tags/code + gh + generic README facts)
   cadence.py         # release gap/window math
   classify.py        # PR classification rules
   report.py          # Markdown report renderer + CLI
-  plugins/           # status, activity, releases, ask, floor, decisions, actions, settings
+  plugins/           # status, activity, releases, ask, floor (+ floor-particles.js, floor-tasks.js), decisions, actions, settings
   static/            # index.html, styles.css, core.js, app.js, ui.js, yourmove.js, favicon.svg
 tests/               # unittest suite + node tests (tests/js)
 ```

@@ -18,6 +18,9 @@ reason, and never falls back to green/empty.
 
 from __future__ import annotations
 
+import copy
+import hashlib
+import json
 import re
 import threading
 import time
@@ -28,6 +31,7 @@ from typing import Any, Callable, Iterable, Mapping
 
 from .core import PluginError, read_json
 from .identity import IDENTITY_VERSION, project_label_from_title, resolve_identity
+from .ledger import parse_table, section_lines
 
 MAX_ACTIVITY_CHARS = 160
 TOOL_LABEL_CHARS = 120
@@ -42,6 +46,11 @@ TASK_CACHE_TTL = 5.0
 TASK_CACHE_MAX = 200
 TASK_INDEX_TTL = 10.0
 TASK_READ_BYTES = 65536
+TASKS_CACHE_TTL = 5.0  # seconds; ledger task list (running/waiting/backlog)
+MAX_TASKS_PER_GROUP = 50
+MAX_TASK_ID_CHARS = 64
+MAX_TASK_OWNER_CHARS = 80
+LEDGER_READ_BYTES = 1024 * 1024  # 1 MiB read cap; an oversized ledger degrades honestly
 
 STUDIO_PROJECT_ID = "studio"
 STUDIO_PROJECT_LABEL = "Studio"
@@ -1023,6 +1032,352 @@ def derive_state(active_type: Any, *, active_source_ok: bool, outcome: Any) -> s
     return "idle"
 
 
+# --- Floor task list (ledger tasks: running / waiting / backlog) ------------
+#
+# Derived read-only from ``$STUDIO_DIR/work/ledger.md``:
+#   * Active table (| ID | Task | Projects | Owner | Status | Next step |):
+#     classified from the Status cell. The leading status phrase (up to the first
+#     em/en dash, ";", ":" or "(") is checked first, then the whole cell:
+#       - running: in progress / in review / review / building / dispatched /
+#         investigating
+#       - waiting: waiting / blocked / on hold / awaiting / paused
+#       - backlog: queued / backlog / planned / proposal / idea(s) /
+#         discuss(ing|ion|ed) / not approved
+#       - ignored (not listed): done / merged / dropped / verified / closed /
+#         rejected
+#     Anything matching several groups (or none) is skipped as ambiguous; the
+#     status is never guessed.
+#   * Waiting on owner table -> waiting group (section "waiting", owner "owner",
+#     status = risk cell; rows without an ID get a stable ``waiting-<n>`` key).
+#   * Blocked table -> waiting group (section "blocked", status ``blocked by: …``;
+#     rows without an ID get a stable ``blocked-<n>`` key).
+# Titles/status/owner are flattened to single-line plain text (HTML tags,
+# markdown links/images, bare URLs, inline code and emphasis stripped, redacted,
+# capped). Deterministic sort: id descending within each group (then source);
+# generated ids (``waiting-N`` / ``blocked-N``) sort by numeric suffix, so
+# ``waiting-10`` comes before ``waiting-9``. At most MAX_TASKS_PER_GROUP items
+# are listed per group while ``counts`` keep the true totals. The ledger is read
+# with a bounded cap (LEDGER_READ_BYTES, UTF-8 with replacement) and a larger
+# file degrades honestly (``ledger too large``). Missing/unreadable ledger ->
+# ok:false, available:false, empty groups; empty ledger -> available:true, empty
+# groups.
+
+_RUNNING_STATUS_RE = re.compile(
+    r"\b(?:in\s+progress|in\s+review|review|building|dispatched|investigating)\b"
+)
+_WAITING_STATUS_RE = re.compile(r"\b(?:waiting|blocked|on\s+hold|awaiting|paused)\b")
+_BACKLOG_STATUS_RE = re.compile(
+    r"\b(?:queued|backlog|planned|proposal|ideas?|discuss(?:ing|ion|ed)?|not\s+approved)\b"
+)
+_DONE_STATUS_RE = re.compile(r"\b(?:done|merged|dropped|verified|closed|rejected)\b")
+_STATUS_LEAD_SPLIT_RE = re.compile(r"\s+[—–-]\s+|[;:(]")
+
+_HTML_TAG_RE = re.compile(r"</?[A-Za-z][^>]*>")
+_MD_IMAGE_RE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
+_MD_LINK_RE = re.compile(r"\[([^\]]*)\]\([^)]*\)")
+_MD_URL_RE = re.compile(r"(?i)\b(?:https?://|www\.)\S+")
+_MD_BOLD_RE = re.compile(r"\*\*([^*]+)\*\*")
+_MD_UNDER_BOLD_RE = re.compile(r"__([^_]+)__")
+_MD_STRIKE_RE = re.compile(r"~~([^~]+)~~")
+_MD_ITALIC_RE = re.compile(r"(?<![A-Za-z0-9])[*_]([^*_]+)[*_](?![A-Za-z0-9])")
+
+_TASK_PLACEHOLDERS = frozenset(
+    {"", "—", "–", "-", "--", "none", "none.", "n/a", "na", "id", "_none._"}
+)
+_GENERATED_TASK_ID_RE = re.compile(r"^(waiting|blocked)-(\d+)$")
+
+
+def _task_sort_key(pair: tuple[dict[str, Any], str]) -> tuple[Any, ...]:
+    item, source = pair
+    task_id = str(item.get("id") or "")
+    match = _GENERATED_TASK_ID_RE.match(task_id)
+    if match:
+        return (match.group(1), int(match.group(2)), source)
+    return (task_id, -1, source)
+
+
+def _plain_fragment(value: Any, *, redact: Callable[[str], str] | None = None) -> str:
+    """Flatten a ledger cell to single-line plain text (no markdown/links/HTML)."""
+    if not isinstance(value, str):
+        return ""
+    text = value.replace("\r", " ").replace("\n", " ")
+    text = _HTML_TAG_RE.sub(" ", text)
+    text = _MD_IMAGE_RE.sub(" ", text)
+    text = _MD_LINK_RE.sub(lambda m: f" {m.group(1)} ", text)
+    text = _MD_URL_RE.sub(" ", text)
+    text = _MD_BOLD_RE.sub(lambda m: m.group(1), text)
+    text = _MD_UNDER_BOLD_RE.sub(lambda m: m.group(1), text)
+    text = _MD_STRIKE_RE.sub(lambda m: m.group(1), text)
+    text = _MD_ITALIC_RE.sub(lambda m: m.group(1), text)
+    text = text.replace("`", "").replace("**", "").replace("~~", "")
+    text = _compact(text)
+    if redact is not None:
+        text = _compact(redact(text))
+    return text
+
+
+def _truncate_text(text: str, limit: int) -> str:
+    if limit <= 0:
+        return ""
+    if len(text) <= limit:
+        return text
+    cut = text[: max(1, limit - 1)].rstrip()
+    space = cut.rfind(" ")
+    if space >= max(1, int(limit * 0.6)):
+        cut = cut[:space]
+    cut = cut.rstrip(" ,;:—–-")
+    if not cut:
+        cut = text[: max(1, limit - 1)].rstrip()
+    return cut + "…"
+
+
+def _is_placeholder(value: Any) -> bool:
+    if not isinstance(value, str):
+        return True
+    plain = _compact(value).strip("*_ `").lower()
+    return plain in _TASK_PLACEHOLDERS
+
+
+def _status_groups(text: str) -> set[str]:
+    groups: set[str] = set()
+    if _RUNNING_STATUS_RE.search(text):
+        groups.add("running")
+    if _WAITING_STATUS_RE.search(text):
+        groups.add("waiting")
+    if _BACKLOG_STATUS_RE.search(text):
+        groups.add("backlog")
+    return groups
+
+
+def classify_task_status(status: Any) -> str | None:
+    """Classify a ledger Status cell -> running|waiting|backlog|ignore|None.
+
+    The leading status phrase wins; otherwise the whole cell is checked. Mixed
+    signals (several groups, or an active group plus a done word) are ambiguous
+    and return ``None`` rather than guessing.
+    """
+    text = _plain_fragment(status).lower()
+    if not text:
+        return None
+    lead = _STATUS_LEAD_SPLIT_RE.split(text, maxsplit=1)[0].strip()
+    if lead:
+        lead_groups = _status_groups(lead)
+        lead_done = bool(_DONE_STATUS_RE.search(lead))
+        if lead_done:
+            return "ignore" if not lead_groups else None
+        if len(lead_groups) == 1:
+            return next(iter(lead_groups))
+        if len(lead_groups) > 1:
+            return None
+    groups = _status_groups(text)
+    done = bool(_DONE_STATUS_RE.search(text))
+    if len(groups) == 1 and not done:
+        return next(iter(groups))
+    if not groups and done:
+        return "ignore"
+    return None
+
+
+def _parse_task_id(raw: Any) -> str | None:
+    if _is_placeholder(raw):
+        return None
+    text = _plain_fragment(raw)
+    if not text or _is_placeholder(text):
+        return None
+    return _truncate_text(text, MAX_TASK_ID_CHARS)
+
+
+def _ledger_task_projects(raw: Any, registry: _ProjectRegistry) -> list[str]:
+    text = _plain_fragment(raw)
+    if not text:
+        return []
+    text = re.sub(r"\([^)]*\)", " ", text)
+    ids: list[str] = []
+    seen: set[str] = set()
+    for chunk in re.split(r"[,/+&;]", text):
+        token = _compact(chunk).strip(" .").lower()
+        if not token:
+            continue
+        ref = registry.exact(token) or registry.from_slug(token)
+        pid = ref["id"] if ref is not None else None
+        if pid is None and not registry.entries:
+            # No registry available: keep a clean slug token rather than dropping it.
+            if re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,31}", token):
+                pid = token
+        if pid and pid not in seen:
+            seen.add(pid)
+            ids.append(pid)
+    return ids[:MAX_TASK_PROJECTS]
+
+
+def build_floor_tasks(
+    studio_dir: Any,
+    *,
+    redact: Callable[[str], str] | None = None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Build the ``tasks`` snapshot object from ``<studio>/work/ledger.md``."""
+    stamp = (now or datetime.now(timezone.utc)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def empty_payload(ok: bool, available: bool, error: str | None) -> dict[str, Any]:
+        return {
+            "ok": ok,
+            "available": available,
+            "error": error,
+            "updated_at": stamp,
+            "counts": {"running": 0, "waiting": 0, "backlog": 0},
+            "groups": {"running": [], "waiting": [], "backlog": []},
+        }
+
+    path = Path(studio_dir) / "work" / "ledger.md"
+    if not path.is_file():
+        return empty_payload(False, False, "ledger not found")
+    try:
+        with path.open("rb") as handle:
+            raw = handle.read(LEDGER_READ_BYTES + 1)
+    except OSError:
+        return empty_payload(False, False, "cannot read ledger")
+    if len(raw) > LEDGER_READ_BYTES:
+        return empty_payload(False, False, "ledger too large")
+    markdown = raw.decode("utf-8", errors="replace")
+
+    registry = _load_registry(Path(studio_dir))
+    collected: dict[str, list[tuple[dict[str, Any], str]]] = {
+        "running": [],
+        "waiting": [],
+        "backlog": [],
+    }
+    seen: dict[str, set[tuple[str, str]]] = {
+        "running": set(),
+        "waiting": set(),
+        "backlog": set(),
+    }
+
+    def add(group: str, item: dict[str, Any], source: str) -> None:
+        key = (item["id"], item["title"].lower())
+        if key in seen[group]:
+            return
+        seen[group].add(key)
+        collected[group].append((item, source))
+
+    # Active table rows -> running / waiting / backlog (done + ambiguous skipped).
+    for row in parse_table(section_lines(markdown, "Active")):
+        task_id = _parse_task_id(row.get("id", ""))
+        title = _truncate_text(
+            _plain_fragment(row.get("task", ""), redact=redact), MAX_TASK_TITLE_CHARS
+        )
+        if task_id is None or not title:
+            continue
+        status_raw = row.get("status", "")
+        group = classify_task_status(status_raw)
+        if group in (None, "ignore"):
+            continue
+        status_text = (
+            _truncate_text(_plain_fragment(status_raw, redact=redact), MAX_TASK_STATUS_CHARS)
+            or group
+        )
+        owner = _truncate_text(
+            _plain_fragment(row.get("owner", ""), redact=redact), MAX_TASK_OWNER_CHARS
+        )
+        add(
+            group,
+            {
+                "id": task_id,
+                "title": title,
+                "projects": _ledger_task_projects(row.get("projects", ""), registry),
+                "owner": owner,
+                "status": status_text,
+                "section": "active",
+            },
+            "active",
+        )
+
+    # Waiting on owner table rows -> waiting group.
+    waiting_seq = 0
+    for row in parse_table(section_lines(markdown, "Waiting on owner")):
+        title = _truncate_text(
+            _plain_fragment(row.get("question", ""), redact=redact), MAX_TASK_TITLE_CHARS
+        )
+        if not title:
+            continue
+        task_id = _parse_task_id(row.get("id", ""))
+        if task_id is None:
+            waiting_seq += 1
+            task_id = f"waiting-{waiting_seq}"
+        status_text = (
+            _truncate_text(
+                _plain_fragment(row.get("risk", ""), redact=redact), MAX_TASK_STATUS_CHARS
+            )
+            or "waiting on owner"
+        )
+        add(
+            "waiting",
+            {
+                "id": task_id,
+                "title": title,
+                "projects": _ledger_task_projects(row.get("projects", ""), registry),
+                "owner": "owner",
+                "status": status_text,
+                "section": "waiting",
+            },
+            "waiting-owner",
+        )
+
+    # Blocked table rows -> waiting group (section "blocked").
+    blocked_seq = 0
+    for row in parse_table(section_lines(markdown, "Blocked")):
+        title = _truncate_text(
+            _plain_fragment(row.get("task", ""), redact=redact), MAX_TASK_TITLE_CHARS
+        )
+        if not title:
+            continue
+        task_id = _parse_task_id(row.get("id", ""))
+        if task_id is None:
+            blocked_seq += 1
+            task_id = f"blocked-{blocked_seq}"
+        blocked_by = _truncate_text(
+            _plain_fragment(row.get("blocked by", row.get("blocked_by", "")), redact=redact),
+            MAX_TASK_STATUS_CHARS,
+        )
+        status_text = _truncate_text(
+            f"blocked by: {blocked_by}" if blocked_by else "blocked", MAX_TASK_STATUS_CHARS
+        )
+        add(
+            "waiting",
+            {
+                "id": task_id,
+                "title": title,
+                "projects": _ledger_task_projects(row.get("projects", ""), registry),
+                "owner": "",
+                "status": status_text,
+                "section": "blocked",
+            },
+            "blocked",
+        )
+
+    counts: dict[str, int] = {}
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for group in ("running", "waiting", "backlog"):
+        ordered = sorted(collected[group], key=_task_sort_key, reverse=True)
+        counts[group] = len(ordered)
+        groups[group] = [item for item, _source in ordered[:MAX_TASKS_PER_GROUP]]
+    return {
+        "ok": True,
+        "available": True,
+        "error": None,
+        "updated_at": stamp,
+        "counts": counts,
+        "groups": groups,
+    }
+
+
+def tasks_revision(tasks: Mapping[str, Any]) -> str:
+    """Stable short hash of the task list content (ignores ``updated_at``)."""
+    content = {key: tasks.get(key) for key in ("ok", "available", "error", "counts", "groups")}
+    encoded = json.dumps(content, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()[:12]
+
+
 class FloorService:
     """Caches + diffs Floor snapshots collected from the OpenCode bridge."""
 
@@ -1047,6 +1402,9 @@ class FloorService:
         self._change_floor = 0
         self._task_resolver: _TaskResolver | None = None
         self._task_resolver_dir: str | None = None
+        self._tasks: dict[str, Any] | None = None
+        self._tasks_at: float | None = None
+        self._tasks_dir: str | None = None
 
     def _tasks_for(self, studio_dir: Path) -> _TaskResolver:
         key = str(studio_dir)
@@ -1054,6 +1412,30 @@ class FloorService:
             self._task_resolver = _TaskResolver(studio_dir)
             self._task_resolver_dir = key
         return self._task_resolver
+
+    def _tasks_payload(self, *, refresh: bool) -> dict[str, Any]:
+        """Cached (~5 s) ledger task list for the snapshot ``tasks`` object."""
+        studio_dir = Path(self.services.settings.studio_dir)
+        key = str(studio_dir)
+        with self._lock:
+            now = self._clock()
+            if (
+                not refresh
+                and self._tasks is not None
+                and self._tasks_dir == key
+                and self._tasks_at is not None
+                and (now - self._tasks_at) < TASKS_CACHE_TTL
+            ):
+                return copy.deepcopy(self._tasks)
+        redact = getattr(self.services, "redact", None)
+        built = build_floor_tasks(
+            studio_dir, redact=redact if callable(redact) else None
+        )
+        with self._lock:
+            self._tasks = built
+            self._tasks_at = self._clock()
+            self._tasks_dir = key
+        return copy.deepcopy(built)
 
     # --- public API --------------------------------------------------------
 
@@ -1066,6 +1448,7 @@ class FloorService:
     ) -> dict[str, Any]:
         # Collection may run subprocesses; it never holds the state lock across them.
         raw = self._collect(refresh=refresh)
+        tasks = self._tasks_payload(refresh=refresh)
         with self._lock:
             now_ms = int(time.time() * 1000)
             if raw["available"]:
@@ -1100,6 +1483,8 @@ class FloorService:
                 },
                 "activity_limits": {"max_chars": MAX_ACTIVITY_CHARS},
                 "identity_version": IDENTITY_VERSION,
+                "tasks_rev": tasks_revision(tasks),
+                "tasks": tasks,
                 "agents": agents,
             }
 
