@@ -186,7 +186,7 @@ export function createPanel(ctx) {
     });
     const resolvedRow = ui.h("p", { class: "model-resolved" });
     resolvedRow.appendChild(ui.h("span", { class: "model-resolved-label", text: "OpenCode default: " }));
-    resolvedRow.appendChild(ui.chip(resolvedKind, autoInfo.free || /-free$/.test(String(resolved)) ? "good" : (autoInfo.kind === "fallback" ? "amber" : "neutral")));
+    resolvedRow.appendChild(ui.chip(resolvedKind, autoInfo.free || /-free$/.test(String(resolved)) ? "good" : "neutral"));
     resolvedRow.appendChild(ui.h("span", { class: "mono model-resolved-id", text: resolved }));
     autoPanel.appendChild(resolvedRow);
 
@@ -259,7 +259,7 @@ export function createPanel(ctx) {
       const selected = manualSelection();
       if (!groups.length) {
         const msg = st.models && st.models.error
-          ? "No model list available (" + st.models.error + "). Auto will use the static fallback; clear the selection to return to Auto."
+          ? "No model list available (" + st.models.error + "). Clear the selection to return to Auto (OpenCode's default model)."
           : (st.modelQuery ? "No models match \"" + st.modelQuery + "\"." : "No models listed by opencode models.");
         pickerList.appendChild(ui.notice(msg, Boolean(st.models && st.models.error)));
         if (selected) {

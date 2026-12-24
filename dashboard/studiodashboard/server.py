@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import json
 import math
+import os
 import secrets
 import sys
 import threading
@@ -329,6 +330,7 @@ class DashHandler(BaseHTTPRequestHandler):
                     "service": "studiodashboard",
                     "version": __version__,
                     "pin_required": bool(self.server.dash_pin_enforced),
+                    "pid": os.getpid(),
                 },
             )
             return

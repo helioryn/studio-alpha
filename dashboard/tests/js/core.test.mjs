@@ -35,7 +35,7 @@ function pr(number, state, extra = {}) {
 }
 
 function statusFixture(overrides = {}) {
-  const demo = { id: "demo", name: "Demo", repo: "example/demo", status: "ok", open_prs: [pr(71, "pending")], latest_release: { tag: "v1.1.3", published_at: "2026-12-18T00:36:01Z" }, error: null };
+  const demo = { id: "demo", name: "Demo", repo: "example/demo", status: "ok", open_prs: [pr(71, "pending")], latest_release: { tag: "v0.2.0", published_at: "2026-12-18T00:36:01Z" }, error: null };
   const site = { id: "site", name: "Site", repo: "example/site", status: "ok", open_prs: [pr(4, "fail", { author: "app/dependabot" })], latest_release: null, error: null };
   const base = {
     generated_at: "2026-12-23T05:00:00Z",
@@ -66,52 +66,53 @@ function statusFixture(overrides = {}) {
 function statsFixture() {
   return {
     generated_at: "2026-12-23T04:52:43Z",
+    initial_tag: "v0.1.0",
     releases: {
       app: [
-        { tag: "v1.0.0", version: "1.0.0", time: "2026-12-05T08:02:09-09:00", headline: "First release.", prs_merged: null, pr_numbers: [], url: "https://github.com/example/demo/releases/tag/v1.0.0", prerelease: false },
-        { tag: "v1.1.3", version: "1.1.3", time: "2026-12-18T00:36:01Z", headline: "Turkish Sample.", prs_merged: 2, pr_numbers: [24, 29], url: "https://github.com/example/demo/releases/tag/v1.1.3", prerelease: false },
+        { tag: "v0.1.0", version: "0.1.0", time: "2026-12-05T08:02:09-09:00", headline: "First release.", prs_merged: null, pr_numbers: [], url: "https://github.com/example/demo/releases/tag/v0.1.0", prerelease: false },
+        { tag: "v0.2.0", version: "0.2.0", time: "2026-12-18T00:36:01Z", headline: "Second release.", prs_merged: 2, pr_numbers: [24, 29], url: "https://github.com/example/demo/releases/tag/v0.2.0", prerelease: false },
       ],
-      packs: [{ tag: "packs-v2", time: "2026-12-17T00:00:00Z" }],
+      other_tags: [{ tag: "preview-2", time: "2026-12-17T00:00:00Z" }],
       cadence: {
-        count: 2, first_tag: "v1.0.0", latest_tag: "v1.1.3", span_days: 12.32,
-        gaps: [{ from: "v1.0.0", to: "v1.1.3", hours: 5.6, days: 0.23 }],
+        count: 2, first_tag: "v0.1.0", latest_tag: "v0.2.0", span_days: 12.32,
+        gaps: [{ from: "v0.1.0", to: "v0.2.0", hours: 5.6, days: 0.23 }],
         median_gap_hours: 5.6, mean_gap_hours: 5.6, min_gap_hours: 5.6, max_gap_hours: 5.6, releases_per_week: 4.2,
       },
     },
-    initial_release: { tag: "v1.0.0", time: "2026-12-05T08:02:09-09:00", readme: { platforms: ["macOS 14+"], translations: 41, bundled_translations: 4, one_click_packs: 37, verses_label: "1.19M", cross_references: 344000, features: [] }, code: { lines: 28925, files: 147 } },
+    initial_release: { tag: "v0.1.0", time: "2026-12-05T08:02:09-09:00", readme: { platforms: ["Linux"], sections: ["What you can do"], features: [{ name: "Quick start", detail: "run the demo" }], word_count: 120 }, code: { lines: 1200, files: 12, by_extension: { ".py": 6, ".js": 6 } } },
     growth: {
-      initial_code: { lines: 28925, files: 147, swift_files: 63, kotlin_files: 68 },
-      current_code: { lines: 81263, files: 282, swift_files: 87, kotlin_files: 171 },
-      lines_multiple: 2.81,
-      diff_since_initial: { files_changed: 274, insertions: 63232, deletions: 1371 },
-      translations: { initial: 41, current: 42, delta: 1 },
-      new_translations: "Turkish | Yorumsuz Türkçe Çeviri",
+      initial_code: { lines: 1200, files: 12, by_extension: { ".py": 6, ".js": 6 } },
+      current_code: { lines: 3400, files: 27, by_extension: { ".py": 15, ".js": 12 } },
+      lines_multiple: 2.83,
+      diff_since_initial: { files_changed: 20, insertions: 2400, deletions: 200 },
+      readme_words: { initial: 120, current: 180, delta: 60 },
+      platforms: { initial: ["Linux"], current: ["Linux", "macOS"] },
     },
-    current: { readme: { translations: 42, bundled_translations: 4, one_click_packs: 38, verses_label: "1.23M", cross_references: 344000 } },
+    current: { readme: { platforms: ["Linux", "macOS"], sections: ["What you can do", "Notes"], features: [{ name: "Quick start", detail: "run the demo" }], word_count: 180 } },
     since_first_release: {
-      merged_pr_count: 55,
-      by_category: { features: 1, "desktop/linux parity": 15, "bug fixes": 6, dependencies: 10 },
-      by_author: { "example-user": 45, dependabot: 9, aquanbeck: 1 },
-      external_contributors: [{ number: 53, author: "aquanbeck", title: "Retry import", merged_at: "2026-12-23T01:27:57Z" }],
+      merged_pr_count: 12,
+      by_category: { features: 3, "bug fixes": 4, dependencies: 3, design: 2 },
+      by_author: { "example-user": 10, dependabot: 1, contributor: 1 },
+      external_contributors: [{ number: 53, author: "contributor", title: "Retry an import", merged_at: "2026-12-23T01:27:57Z" }],
       prs: [
         { number: 24, title: "Bump version", author: "example-user", merged_at: "2026-12-18T00:00:00Z", category: "ci/release", url: "https://github.com/example/demo/pull/24" },
-        { number: 29, title: "Linux menu entry", author: "example-user", merged_at: "2026-12-18T00:20:00Z", category: "desktop/linux parity", url: "https://github.com/example/demo/pull/29" },
+        { number: 29, title: "Add menu entry", author: "example-user", merged_at: "2026-12-18T00:20:00Z", category: "features", url: "https://github.com/example/demo/pull/29" },
       ],
     },
     bugs: {
-      fix_prs_total: 10,
-      fixes_by_platform: { macos: 2, android: 3, linux: 4 },
-      issues: { total: 8, open: 3, closed: 5, by_label: { bug: 3, enhancement: 5 }, items: [{ number: 26, title: "Linux parity", state: "OPEN", labels: ["enhancement"], url: "https://github.com/example/demo/issues/26" }] },
+      fix_prs_total: 4,
+      fixes_by_platform: { macos: 1, android: 1, linux: 2 },
+      issues: { total: 8, open: 3, closed: 5, by_label: { bug: 3, enhancement: 5 }, items: [{ number: 26, title: "Menu entry", state: "OPEN", labels: ["enhancement"], url: "https://github.com/example/demo/issues/26" }] },
     },
     since_latest: {
-      latest_tag: "v1.1.3", latest_at: "2026-12-18T00:36:01Z", as_of: "2026-12-23T04:52:43Z", count: 2,
-      by_category: { "desktop/linux parity": 1, "bug fixes": 1 },
+      latest_tag: "v0.2.0", latest_at: "2026-12-18T00:36:01Z", as_of: "2026-12-23T04:52:43Z", count: 2,
+      by_category: { features: 1, "bug fixes": 1 },
       prs: [
-        { number: 53, title: "Retry import", author: "aquanbeck", merged_at: "2026-12-23T01:27:57Z", category: "bug fixes", url: "https://github.com/example/demo/pull/53" },
+        { number: 53, title: "Retry import", author: "contributor", merged_at: "2026-12-23T01:27:57Z", category: "bug fixes", url: "https://github.com/example/demo/pull/53" },
         { number: 68, title: "tidy i18n", author: "example-user", merged_at: "2026-12-22T08:31:35Z", category: "i18n/localization", url: "https://github.com/example/demo/pull/68" },
       ],
     },
-    next_release: { after_tag: "v1.1.3", after_at: "2026-12-18T00:36:01Z", label: "Since v1.1.3" },
+    next_release: { after_tag: "v0.2.0", after_at: "2026-12-18T00:36:01Z", label: "Since v0.2.0" },
     status: "ok",
   };
 }
@@ -127,7 +128,7 @@ test("parseTime handles UTC ledger stamps, ISO offsets and junk", () => {
 
 test("formatting helpers stay honest on missing values", () => {
   assert.equal(C.fmtNum(null), "unavailable");
-  assert.equal(C.fmtNum(81263), (81263).toLocaleString());
+  assert.equal(C.fmtNum(3400), (3400).toLocaleString());
   assert.equal(C.fmtGap(0.47), "28 min");
   assert.equal(C.fmtGap(5.6), "5.6 h");
   assert.equal(C.fmtGap(49.24), "2.1 d");
@@ -379,15 +380,15 @@ test("buildWaypoints maps releases, gaps and PR windows", () => {
   assert.equal(model.waypoints.length, 2);
   const first = model.waypoints[0];
   const last = model.waypoints[1];
-  assert.equal(first.tag, "v1.0.0");
+  assert.equal(first.tag, "v0.1.0");
   assert.equal(first.gapLabel, "start");
   assert.equal(first.isFirst, true);
   assert.equal(first.prsMerged, null);
-  assert.equal(last.tag, "v1.1.3");
+  assert.equal(last.tag, "v0.2.0");
   assert.equal(last.gapLabel, "+5.6 h");
   assert.equal(last.prs.length, 2);
   assert.deepEqual(last.prs.map((p) => p.number), [24, 29]);
-  assert.equal(model.next.label, "Since v1.1.3");
+  assert.equal(model.next.label, "Since v0.2.0");
   assert.equal(model.next.count, 2);
   assert.deepEqual(model.next.prs.map((p) => p.number), [53, 68]);
 });
@@ -428,10 +429,10 @@ test("constellationPoints places every translation in bounds and marks the new s
 test("terrainShape builds a ridge from two real anchors and refuses missing data", () => {
   assert.equal(C.terrainShape(null, 100), null);
   assert.equal(C.terrainShape(0, 100), null);
-  const shape = C.terrainShape(28925, 81263, 320, 96);
+  const shape = C.terrainShape(1200, 3400, 320, 96);
   assert.equal(shape.anchors.length, 2);
-  assert.equal(shape.anchors[0].value, 28925);
-  assert.equal(shape.anchors[1].value, 81263);
+  assert.equal(shape.anchors[0].value, 1200);
+  assert.equal(shape.anchors[1].value, 3400);
   assert.match(shape.line, /^M /);
   assert.match(shape.area, /Z$/);
 });
@@ -448,13 +449,13 @@ test("detectMoments: first load never fires a flare or ripple", () => {
 test("detectMoments: a newer release fires the flare; an older one does not", () => {
   const prev = { status: statusFixture(), stats: statsFixture() };
   const newerStatus = statusFixture();
-  newerStatus.demo.latest_release = { tag: "v1.2.0", published_at: "2026-12-24T00:00:00Z" };
+  newerStatus.demo.latest_release = { tag: "v0.3.0", published_at: "2026-12-24T00:00:00Z" };
   const newer = C.detectMoments(prev, { status: newerStatus, stats: statsFixture() });
   assert.equal(newer.firstLoad, false);
-  assert.equal(newer.newRelease, "v1.2.0");
+  assert.equal(newer.newRelease, "v0.3.0");
 
   const olderStatus = statusFixture();
-  olderStatus.demo.latest_release = { tag: "v1.1.2", published_at: "2026-12-17T00:00:00Z" };
+  olderStatus.demo.latest_release = { tag: "v0.0.9", published_at: "2026-12-17T00:00:00Z" };
   const older = C.detectMoments(prev, { status: olderStatus, stats: statsFixture() });
   assert.equal(older.newRelease, null);
 });
@@ -598,22 +599,6 @@ test("honest all-green: a repo with unavailable PR data blocks green and shows p
   assert.equal(failed.tone, "bad");
   assert.match(failed.line, /1 failing/);
   assert.match(failed.line, /checks partial — site PRs unavailable/);
-});
-
-test("versesText never doubles the unit and newTranslationLabel derives from data", () => {
-  assert.equal(C.versesText({ verses_label: "1.19M" }), "1.19M verses");
-  assert.equal(C.versesText({ verses_label: "1.23M" }), "1.23M verses");
-  assert.equal(C.versesText({ verses_million: 1.23 }), "1.23 million verses");
-  assert.equal(C.versesText({ verses_label: "1.19M", verses_million: 1.19 }), "1.19M verses");
-  assert.equal(C.versesText({}), "");
-  assert.equal(C.versesText(null), "");
-  assert.equal(C.newTranslationLabel("Turkish | Yorumsuz Türkçe Çeviri (YTC), CC BY-ND 4.0"), "Turkish · new");
-  assert.equal(C.newTranslationLabel("Türkçe — new Sample"), "Türkçe · new");
-  assert.equal(C.newTranslationLabel(""), "New translation");
-  assert.equal(C.newTranslationLabel(null), "New translation");
-  for (const label of [C.versesText({ verses_label: "1.19M" }), C.newTranslationLabel("Turkish | X")]) {
-    assert.doesNotMatch(label, /M million|MM verses/);
-  }
 });
 
 test("prCheckText handles pending, no checks and count fallbacks via checks[]", () => {
@@ -995,20 +980,15 @@ test("model picker groups by provider alphabetically, filters by search and keep
   assert.equal(C.modelLabel("a/b"), "a/b");
   assert.equal(C.autoModelKindLabel({ model: "opencode/x-free", free: true }), "Free model");
   assert.equal(C.autoModelKindLabel({ model: "opencode/x", free: false, kind: "default" }), "OpenCode default");
-  assert.equal(C.autoModelKindLabel({ model: "opencode/chat", free: false, kind: "fallback" }), "Fallback");
 });
 
-test("chatMessageView carries the answering model and failover trail", () => {
+test("chatMessageView carries the answering model", () => {
   const view = C.chatMessageView({
-    id: "r", role: "master", status: "done", text: "hi",
-    model: "opencode/flint-v1.1-free",
-    model_failovers: [{ model: "opencode/default-chat-free", error: "usage limit" }],
+    id: "m2", role: "master", status: "done", text: "hi", model: "example/model",
+    at: "2026-12-23T00:00:00Z",
   });
-  assert.equal(view.model, "opencode/flint-v1.1-free");
-  assert.deepEqual(view.modelFailovers, [{ model: "opencode/default-chat-free", error: "usage limit" }]);
-  const plain = C.chatMessageView({ id: "r", role: "master", status: "done", text: "hi" });
+  assert.equal(view.model, "example/model");
+  assert.equal(view.text, "hi");
+  const plain = C.chatMessageView({ id: "m1", role: "master", status: "done", text: "hi" });
   assert.equal(plain.model, null);
-  assert.deepEqual(plain.modelFailovers, []);
-  const owner = C.chatMessageView({ id: "o", role: "owner", status: "done", text: "q", model: "x/y" });
-  assert.equal(owner.model, "x/y");
 });

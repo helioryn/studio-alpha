@@ -35,7 +35,7 @@ function agent(overrides = {}) {
       listed: true,
       outcome: null,
       parent_id: null,
-      location: { directory: "~/Projects/Dash", project: { id: "studio-dash", label: "Dashboard", matched: true } },
+      location: { directory: "~/Projects/Dashboard", project: { id: "studio-dash", label: "Dashboard", matched: true } },
       activity: {
         kind: "text",
         text: "",
@@ -827,7 +827,7 @@ test("shuttle modes: tool sweep, starting sweep, idle/waiting rest, deterministi
   assert.equal(F.shuttleFill(50), 10);
 });
 
-test("card model hides activity text on the face while aria-label/title/sheet keep it", () => {
+test("icon-only model carries no visible text or card chrome; aria/title/sheet keep everything", () => {
   const node = realNode({
     session_id: "c1",
     name: "Engineer",
@@ -838,16 +838,25 @@ test("card model hides activity text on the face while aria-label/title/sheet ke
   });
   const nodes = { c1: node };
   const card = F.cardModel(node, nodes);
-  assert.equal(card.project, "Demo");
-  assert.equal(card.taskLine, "T-20261223-146 · Demo desktop: stale Windows update hint");
-  assert.equal(card.state, "working");
-  assert.equal(card.bob, true);
-  assert.equal(card.waiting, false);
-  // No visible activity sentence anywhere on the card face.
+  // No visible text on the icon face, no card container motion.
+  assert.equal(card.visibleText, "");
+  assert.equal("name" in card, false);
+  assert.equal("role" in card, false);
+  assert.equal("project" in card, false);
+  assert.equal("taskLine" in card, false);
   assert.equal("activity" in card, false);
-  const visible = JSON.stringify({ n: card.name, r: card.role, p: card.project, t: card.taskLine, s: card.stateText, sh: card.shuttle });
+  assert.equal(card.bob, false);
+  assert.equal(card.state, "working");
+  assert.equal(card.waiting, false);
+  assert.equal(card.cue.ring, "solid");
+  assert.equal(card.cue.pulse, true);
+  assert.equal(card.cue.badge, "");
+  assert.equal(card.iconBob, true);
+  assert.equal(card.iconPos, card.shuttle.pos);
+  const visible = JSON.stringify({ s: card.stateText, sh: card.shuttle, c: card.cue });
   assert.equal(visible.includes("Reading the ledger"), false);
-  // Accessible name + hover title still carry the full context and the activity text.
+  assert.equal(visible.includes("Demo"), false);
+  // Accessible name + hover title still carry name, role, project, task, state and activity.
   assert.match(card.ariaLabel, /Engineer/);
   assert.match(card.ariaLabel, /Demo/);
   assert.match(card.ariaLabel, /T-20261223-146/);
@@ -855,9 +864,210 @@ test("card model hides activity text on the face while aria-label/title/sheet ke
   assert.match(card.title, /Reading the ledger now/);
   // Detail sheet view still exposes the full activity text.
   assert.match(F.activityView(node).text, /Reading the ledger now/);
-  // Tool activity aria label is readable too.
+  // Tool activity: sweep mode + readable aria label.
   const tool = agent({ session_id: "t", state: "working", active: true, activity: { kind: "tool", text: "", tool: "bash", tool_status: "running", streaming: false } });
   const toolCard = F.cardModel(tool, { t: tool });
   assert.match(toolCard.ariaLabel, /tool: bash running/);
   assert.equal(toolCard.shuttle.mode, "sweep");
+  assert.equal(toolCard.iconSweep, true);
+  // State cues are shape/pulse based, never colour-only.
+  const waitNodes = { p: idleAgent({ session_id: "p" }), c: agent({ session_id: "c", parent_id: "p", state: "working", active: true }) };
+  const waitCard = F.cardModel(waitNodes.p, waitNodes);
+  assert.equal(waitCard.state, "waiting");
+  assert.equal(waitCard.cue.ring, "dashed");
+  assert.equal(waitCard.cue.badge, "dots");
+  assert.equal(waitCard.cue.pulse, false);
+  assert.equal(waitCard.iconBob, false);
+  assert.equal(waitCard.iconPos, 0);
+  assert.equal(waitCard.shuttle.mode, "rest");
+  assert.equal(waitCard.bob, false);
+  const blockCard = F.cardModel(agent({ session_id: "b", state: "blocked", active: true }), { b: agent({ session_id: "b", state: "blocked", active: true }) });
+  assert.equal(blockCard.cue.ring, "double");
+  assert.equal(blockCard.cue.badge, "pause");
+  const errNode = agent({ session_id: "e", state: "error", active: false, activity: null });
+  const errCard = F.cardModel(errNode, { e: errNode });
+  assert.equal(errCard.cue.badge, "alert");
+  assert.equal(errCard.iconBob, false);
+  const unk = idleAgent({ session_id: "u", state: "unknown" });
+  const unkCard = F.cardModel(unk, { u: unk });
+  assert.equal(unkCard.cue.ring, "dashed");
+  assert.equal(unkCard.cue.badge, "dash");
+  const idleCard = F.cardModel(idleAgent({ session_id: "i" }), { i: idleAgent({ session_id: "i" }) });
+  assert.equal(idleCard.cue.ring, "none");
+  assert.equal(idleCard.iconBob, false);
+  assert.equal(idleCard.bob, false);
+});
+
+test("icon position model: ping-pong per step, rest, sweep and reduced-motion static", () => {
+  const working = agent({
+    session_id: "w",
+    state: "working",
+    active: true,
+    stream: { shown: "a b c", buffer: "", nextAt: null, tailAt: null, steps: 3 },
+  });
+  const m = F.shuttleModel(working, { w: working });
+  assert.equal(m.mode, "bounce");
+  assert.equal(m.iconPos, F.shuttlePosition(3));
+  assert.equal(m.iconPos, 3);
+  assert.equal(m.iconBob, true);
+  assert.equal(m.iconSweep, false);
+  assert.equal(m.reducedPos, 0);
+  assert.equal(m.reducedFill, m.fill);
+
+  // Steps past the end bounce back (10 -> 9 -> 0) without leaving the lane.
+  for (const step of [0, 5, 10, 11, 15, 20]) {
+    const n = agent({ session_id: "n", state: "working", active: true, stream: { shown: "x", buffer: "", nextAt: null, tailAt: null, steps: step } });
+    const sm = F.shuttleModel(n, { n });
+    assert.equal(sm.iconPos, F.shuttlePosition(step));
+    assert.ok(sm.iconPos >= 0 && sm.iconPos <= 10);
+  }
+
+  const rest = idleAgent({ session_id: "i" });
+  const rm = F.shuttleModel(rest, { i: rest });
+  assert.equal(rm.mode, "rest");
+  assert.equal(rm.iconPos, 0);
+  assert.equal(rm.iconBob, false);
+  assert.equal(rm.iconSweep, false);
+  assert.equal(rm.reducedPos, 0);
+
+  const sweepNode = agent({
+    session_id: "t",
+    state: "working",
+    active: true,
+    activity: { kind: "tool", text: "", tool: "bash", tool_status: "running", streaming: false },
+  });
+  const sm = F.shuttleModel(sweepNode, { t: sweepNode });
+  assert.equal(sm.mode, "sweep");
+  assert.equal(sm.iconSweep, true);
+  assert.equal(sm.iconBob, true);
+});
+
+// --- T-162: calm empty state, quota hint, focus helper, project match note --
+
+test("floorEmptyModel: all-idle and zero sessions show the calm card; live/waiting/blocked do not", () => {
+  const idleState = F.applySnapshot(null, snapshot([
+    idleAgent({ session_id: "a" }),
+    agent({ session_id: "e", state: "error", active: false, outcome: "failed", activity: null }),
+  ]));
+  const e1 = F.floorEmptyModel(idleState, F.visualModel(idleState));
+  assert.equal(e1.calm, true);
+  assert.equal(e1.healthy, true);
+  assert.equal(e1.title, "No agents running at this time.");
+  assert.match(e1.subline, /The Studio is idle\. Agents appear here when work is running\./);
+  assert.equal(e1.quota, false);
+  assert.equal(e1.quotaLine, "");
+  assert.equal(e1.total, 2);
+  assert.equal(e1.errors, 1);
+  assert.equal(e1.idle, 1);
+  assert.match(e1.countsLine, /2 sessions/);
+  assert.match(e1.countsLine, /1 error/);
+
+  const emptyState = F.applySnapshot(null, snapshot([]));
+  const e0 = F.floorEmptyModel(emptyState, F.visualModel(emptyState));
+  assert.equal(e0.calm, true);
+  assert.equal(e0.total, 0);
+  assert.equal(e0.errors, 0);
+  assert.equal(e0.countsLine, "");
+  assert.equal(e0.quota, false);
+
+  const liveState = F.applySnapshot(null, snapshot([agent({ session_id: "w", state: "working", active: true })]));
+  assert.equal(F.floorEmptyModel(liveState, F.visualModel(liveState)).calm, false);
+
+  const waitState = F.applySnapshot(null, snapshot([
+    idleAgent({ session_id: "p" }),
+    agent({ session_id: "c", parent_id: "p", state: "working", active: true }),
+  ]));
+  assert.equal(F.floorEmptyModel(waitState, F.visualModel(waitState)).calm, false);
+
+  const blockedState = F.applySnapshot(null, snapshot([agent({ session_id: "b", state: "blocked", active: true })]));
+  assert.equal(F.floorEmptyModel(blockedState, F.visualModel(blockedState)).calm, false);
+});
+
+test("floorEmptyModel: unavailable/degraded/stale/connection never show the calm card", () => {
+  const base = F.applySnapshot(null, snapshot([idleAgent({ session_id: "a" })]));
+  const vm = F.visualModel(base);
+  const uuid = "2026-12-24T10:00:00Z";
+  const unavailable = F.applyFeed(base, {
+    ok: true, generated_at: uuid, revision: 6, since: 5, since_applied: true, reset: false,
+    available: false, status: "unavailable", stale: true, degraded: false, error: "OpenCode timed out",
+    last_success_at: uuid, sources: {}, interval_ms: 1000, agents: [], removed: [],
+  }, { nowMs: 1 });
+  assert.equal(F.floorEmptyModel(unavailable, F.visualModel(unavailable)).calm, false);
+  const degraded = Object.assign({}, base, { degraded: true, status: "degraded" });
+  assert.equal(F.floorEmptyModel(degraded, F.visualModel(degraded)).calm, false);
+  const stale = Object.assign({}, base, { stale: true });
+  assert.equal(F.floorEmptyModel(stale, F.visualModel(stale)).calm, false);
+  const fetchErr = Object.assign({}, base, { fetchError: "Network error" });
+  assert.equal(F.floorEmptyModel(fetchErr, vm).calm, false);
+  assert.equal(F.floorEmptyModel(null, vm).calm, false);
+});
+
+test("quotaLimitReached detects real quota/token-limit error text only", () => {
+  assert.equal(F.quotaLimitReached({ e: agent({ state: "error", active: false, outcome: "failed", activity_error: "Workspace usage limit reached — try again later" }) }), true);
+  assert.equal(F.quotaLimitReached({ o: agent({ state: "error", active: false, outcome: "insufficient quota" }) }), true);
+  assert.equal(F.quotaLimitReached({ t: agent({ state: "error", active: false, outcome: "failed", activity_error: "token limit exceeded" }) }), true);
+
+  const state = F.applySnapshot(null, snapshot([
+    agent({ session_id: "q", state: "error", active: false, outcome: "failed", activity: { kind: "text", text: "Workspace usage limit reached", streaming: false } }),
+  ]));
+  const e = F.floorEmptyModel(state, F.visualModel(state));
+  assert.equal(e.calm, true);
+  assert.equal(e.quota, true);
+  assert.equal(e.quotaLine, "Model quota or token limit reached — agents will reappear when usage resets.");
+
+  // Positive phrasings kept: workspace usage limit, usage limit, token limit, quota exceeded.
+  assert.equal(F.quotaLimitReached({ a: agent({ state: "error", outcome: "failed", activity_error: "Workspace usage limit reached" }) }), true);
+  assert.equal(F.quotaLimitReached({ b: agent({ state: "error", outcome: "failed", activity_error: "usage limit reached" }) }), true);
+  assert.equal(F.quotaLimitReached({ c: agent({ state: "error", outcome: "failed", activity_error: "token limit reached" }) }), true);
+  assert.equal(F.quotaLimitReached({ d: agent({ state: "error", outcome: "failed", activity_error: "quota exceeded" }) }), true);
+  assert.equal(F.quotaLimitReached({ e: agent({ state: "error", outcome: "failed", activity_error: "model quota reached" }) }), true);
+
+  // Tightened regex: bare/disk quota or quota settings on a failed session is not a model limit.
+  assert.equal(F.quotaLimitReached({ d1: agent({ state: "error", outcome: "failed", activity_error: "disk quota" }) }), false);
+  assert.equal(F.quotaLimitReached({ d2: agent({ state: "error", outcome: "failed", activity_error: "quota settings" }) }), false);
+  assert.equal(F.quotaLimitReached({ d3: agent({ state: "error", outcome: "failed", activity: { kind: "text", text: "please check disk quota", streaming: false } }) }), false);
+  assert.equal(F.quotaLimitReached({ d4: agent({ state: "error", outcome: "interrupted", activity_error: "failed to read quota settings" }) }), false);
+  assert.equal(F.quotaLimitReached({ d5: agent({ state: "error", outcome: "failed", activity_error: "could not inspect storage quota" }) }), false);
+
+  // Non-error idle activity that merely mentions quota does not trigger the hint.
+  const idleChat = {
+    i: idleAgent({
+      session_id: "i", state: "idle", active: false, outcome: "succeeded",
+      activity: { kind: "text", text: "we should check the quota design", streaming: false },
+    }),
+  };
+  assert.equal(F.quotaLimitReached(idleChat), false);
+  // Generic errors without quota wording do not trigger it.
+  assert.equal(F.quotaLimitReached({ g: agent({ state: "error", outcome: "failed", activity_error: "messages unavailable" }) }), false);
+  assert.equal(F.quotaLimitReached({ p: agent({ state: "error", outcome: "failed", activity_error: "workspace quota" }) }), true);
+  assert.equal(F.quotaLimitReached({}), false);
+});
+
+test("summaryPills are minimal and honest when nothing is live", () => {
+  const state = F.applySnapshot(null, snapshot([
+    idleAgent({ session_id: "a" }),
+    idleAgent({ session_id: "b" }),
+    agent({ session_id: "e", state: "error", active: false, outcome: "failed", activity: null }),
+  ]));
+  const pills = F.summaryPills(F.visualModel(state), state).map((p) => p[1]);
+  assert.deepEqual(pills, ["3 sessions", "1 error", "2 idle"]);
+  const zero = F.applySnapshot(null, snapshot([]));
+  assert.deepEqual(F.summaryPills(F.visualModel(zero), zero), []);
+});
+
+test("focus key and project-match note helpers stay honest", () => {
+  assert.equal(F.focusKeyFromDataset({ id: "ses_1" }), "ses_1");
+  assert.equal(F.focusKeyFromDataset({ key: "Demo|idle" }), "Demo|idle");
+  assert.equal(F.focusKeyFromDataset({ id: "calm-resting" }), "calm-resting");
+  assert.equal(F.focusKeyFromDataset({}), "");
+  assert.equal(F.focusKeyFromDataset(null), "");
+
+  const studio = idleAgent({ project: { id: "studio", label: "Studio", matched: false, source: "path-fallback" } });
+  assert.equal(F.projectMatchNote(studio), "");
+  const unmatched = idleAgent({ project: { id: null, label: "Blood", matched: false, source: "path-fallback" } });
+  assert.equal(F.projectMatchNote(unmatched), "not a registered project");
+  const matched = agent({ project: { id: "demo", label: "Demo", matched: true, source: "task" } });
+  assert.equal(F.projectMatchNote(matched), "");
+  assert.equal(F.projectMatchNote(idleAgent({ project: null })), "");
+  assert.equal(F.projectMatchNote(null), "");
 });

@@ -27,8 +27,13 @@ What it does:
 6. Prints the URL `http://127.0.0.1:4320/`, the PIN (first run), and first-run guidance.
 
 Flags: `--dir DIR`, `--port N`, `--no-opencode`, `--foreground`, `--help`.
-Env: `STUDIO_ALPHA_REPO_URL` (source override for testing/offline installs),
-`STUDIO_MODEL` (optional OpenCode model override, `provider/model`).
+Env: `STUDIO_ALPHA_REPO_URL` (source override: git URL, local directory, local `.tar.gz`,
+or http(s) `.tar.gz` URL), `STUDIO_MODEL` (optional OpenCode model override,
+`provider/model`).
+
+With a custom `--dir`, the installer rewrites the default install paths in the installed
+agent manifests, skills and docs (worktrees, scratch and docs stay consistent). A default
+install (`~/studio-alpha`) is left byte-for-byte unchanged.
 
 ### First run: OpenCode API key
 
@@ -42,7 +47,7 @@ opencode auth login
 and pick one of:
 
 - **OpenCode Go** — your OpenCode Go subscription API key.
-- **OpenCode Zen** — your OpenCode (Zen) API key.
+- **OpenCode** — your OpenCode API key (the login menu lists this entry as "OpenCode").
 - **Preferred provider** — your own provider's console API key (Anthropic, OpenAI, Google,
   or any supported provider); paste the key from that provider's console, or set its env
   var (e.g. `ANTHROPIC_API_KEY` / `OPENAI_API_KEY`) and use `opencode auth login <provider>`.
@@ -90,15 +95,18 @@ third-party runtime assets.
     `config/notifications.example.json`).
 - **`dashboard/`** — the Studio Dashboard (stdlib Python, vanilla JS/CSS, no build step):
   - Plugins: **Status** (presence, ledger, checks, releases, optional appcast/deploy, disk),
-    **Activity**, **Releases** (release stats + Markdown report for a configured repo and
+    **Activity**, **Releases** (release tag/cadence stats, PR mix, bug/issue counts, code
+    size at tags, and generic README facts — intro line, platforms badge, section headings,
+    feature-table bullets and word count — plus a Markdown report, for a configured repo and
     checkout), **Ask the Master** (OpenCode chat), **The Floor** (live agent mesh and
     activity feed), **Your move** (owner decisions), **Studio actions** (radar sweep,
     sitrep, retry failed CI on managed repos, audit), **Settings & access** (plugins,
     model/agent, cache TTL, capabilities, health, audit).
   - Everything is local, read-mostly and honest about unavailable sources.
   - Nothing is hardcoded to a personal repo, host or product: GitHub repos come from your
-    registry, release stats from `STUDIO_RELEASE_REPO` / `STUDIO_RELEASE_DIR`, optional
-    signals from env (all unset → `not configured`).
+    registry, release stats from `STUDIO_RELEASE_REPO` / `STUDIO_RELEASE_DIR`, the first
+    release tag comes from the repo's own tags, README metrics are generic heuristics,
+    optional signals come from env (all unset → `not configured`).
 - **`install.sh`**, `LICENSE` (MIT), this README.
 
 ## How it works (short)
@@ -108,6 +116,8 @@ policy and ledger; writes a task; delegates to specialist subagents (`engineer`,
 `webmaster`, `uiux`, `reviewer`, `radar`) in separate git worktrees; gets an independent
 review; merges green changes; and stops for your decision on amber/red work. Durable
 memory lives in plain files under `studio/work/`.
+
+The Studio Master's dashboard display name is **Ember** (role "Studio Master").
 
 The **Dashboard** is a separate local web app: it shows the Floor (live OpenCode sessions
 and their activity), lets you chat with the Studio Master, answer Waiting-on-owner
@@ -160,7 +170,7 @@ rm -rf ~/studio-alpha ~/.config/studio-alpha ~/.local/share/studio-alpha
 ```sh
 cd dashboard
 python3 -m unittest discover -s tests -t .        # 198 tests
-node --test tests/js/core.test.mjs tests/js/floor.test.mjs   # 81 tests
+node --test tests/js/core.test.mjs tests/js/floor.test.mjs   # 86 tests
 python3 -m py_compile studiodashboard/*.py studiodashboard/plugins/*/backend.py
 cd ../studio && node scripts/check-registry.mjs    # accepts an empty registry
 ```

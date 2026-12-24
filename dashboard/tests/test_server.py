@@ -135,8 +135,9 @@ class ServerTestCase(unittest.TestCase):
         self.assertEqual(headers["content-type"], "application/json; charset=utf-8")
         self.assertEqual(headers["cache-control"], "no-store")
         self.assertEqual(headers["x-content-type-options"], "nosniff")
+        payload = self.json_body(raw)
         self.assertEqual(
-            self.json_body(raw),
+            {k: payload[k] for k in ("ok", "service", "version", "pin_required")},
             {
                 "ok": True,
                 "service": "studiodashboard",
@@ -144,6 +145,7 @@ class ServerTestCase(unittest.TestCase):
                 "pin_required": False,
             },
         )
+        self.assertIsInstance(payload["pid"], int)
 
     def test_status_and_stats_endpoints(self):
         _, port = self.start_server()

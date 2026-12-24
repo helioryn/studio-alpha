@@ -335,7 +335,6 @@ class DecisionsService:
         error: str | None = None
         model_used: str | None = model
         message_id = original_message_id
-        failovers: list[dict[str, str]] = []
         try:
             prompt = _wake_prompt(item, action, note, relative_record)
             ok, _session, err = services.bridge.wake(
@@ -363,7 +362,6 @@ class DecisionsService:
                     "error": error,
                     "message_id": message_id,
                     "model": model_used,
-                    "model_failovers": failovers,
                 }
             )
             target["wake"] = wake

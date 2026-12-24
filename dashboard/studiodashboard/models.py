@@ -6,7 +6,7 @@ for that model; if it cannot be resolved, the session is created without a model
 and OpenCode picks its own default. Choosing a model explicitly (provider/model)
 pins it for the Ask chat and decision wakes.
 
-Everything pure (parsing, grouping, cost metadata, failover decision) is
+Everything pure (parsing, grouping, cost metadata) is
 unit-testable without subprocesses; :class:`ModelCatalog` wraps the cached
 ``opencode models`` / ``/api/model/default`` calls.
 """
@@ -22,20 +22,8 @@ from typing import Any, Iterable
 AUTO_VALUE = "auto"
 MODEL_CACHE_TTL_SECONDS = 300.0
 DEFAULT_MODEL_TTL_SECONDS = 120.0
-MAX_FAILOVER_ATTEMPTS = 4
 
 MODEL_LINE_RE = re.compile(r"^([a-z0-9][a-z0-9-]{0,40})/([A-Za-z0-9][A-Za-z0-9._:-]{0,60})$")
-
-# Quota / rate-limit / billing / overload errors that justify trying another model
-# when an ordered chain is available.
-FAILOVER_MESSAGE_RE = re.compile(
-    r"(?i)(quota|usage[ _-]?limit|rate[ _-]?limit|ratelimit|too many requests|"
-    r"insufficient[ _-]?(?:credit|credits|quota|balance|funds)|credit balance|out of credits|no credits|"
-    r"billing|payment required|workspace limit|overloaded|overload|capacity|"
-    r"resource[ _-]?exhausted|service unavailable)"
-)
-FAILOVER_TAG_RE = re.compile(r"(?i)(quota|rate.?limit|usage|billing|overload|capacity|exhaust)")
-
 
 def _utc_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -170,44 +158,6 @@ def group_models_by_provider(models: Iterable[dict[str, Any]]) -> list[dict[str,
         }
         for provider in sorted(grouped)
     ]
-
-
-# --- failover decision ------------------------------------------------------
-
-
-def is_failover_error(message: Any, tag: Any = None) -> bool:
-    if isinstance(tag, str) and tag and FAILOVER_TAG_RE.search(tag):
-        return True
-    if isinstance(message, str) and message and FAILOVER_MESSAGE_RE.search(message):
-        return True
-    return False
-
-
-def failover_next(
-    mode: str,
-    chain: Iterable[str],
-    tried: Iterable[str],
-    error: Any,
-    tag: Any = None,
-    *,
-    max_attempts: int = MAX_FAILOVER_ATTEMPTS,
-) -> str | None:
-    """Next model in an explicit chain after a quota/rate/billing/overload failure.
-
-    Manual mode never switches; attempts are bounded to ``max_attempts`` total.
-    """
-    if mode != "auto":
-        return None
-    tried_list = [t for t in tried if isinstance(t, str)]
-    if len(tried_list) >= max_attempts:
-        return None
-    if not is_failover_error(error, tag):
-        return None
-    seen = set(tried_list)
-    for candidate in chain:
-        if isinstance(candidate, str) and candidate and candidate not in seen:
-            return candidate
-    return None
 
 
 # --- cached catalogue -------------------------------------------------------

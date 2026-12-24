@@ -67,11 +67,11 @@ def render_markdown(snapshot: dict[str, Any]) -> str:
         )
     else:
         lines.append("Release cadence unavailable.")
-    packs = (snapshot.get("releases") or {}).get("packs") or []
-    if packs:
+    other_tags = (snapshot.get("releases") or {}).get("other_tags") or []
+    if other_tags:
         lines.append(
             "- Other tags (excluded from release cadence): "
-            + ", ".join(f"`{p['tag']}` ({p['time']})" for p in packs)
+            + ", ".join(f"`{p['tag']}` ({p['time']})" for p in other_tags)
         )
     lines.append("")
     if releases:
@@ -91,27 +91,27 @@ def render_markdown(snapshot: dict[str, Any]) -> str:
     initial = snapshot.get("initial_release") or {}
     initial_readme = initial.get("readme") or {}
     initial_code = initial.get("code") or {}
-    lines.append(f"## Initial release ({initial.get('tag', 'v1.0.0')})")
+    initial_tag = initial.get("tag") or "first release"
+    lines.append(f"## Initial release ({initial_tag})")
     lines.append("")
     lines.append(f"- Released: {initial.get('time', 'unavailable')}")
     if initial_readme:
         lines.append(
             f"- Platforms: {', '.join(initial_readme.get('platforms') or []) or 'unavailable'}"
         )
-        if initial_readme.get("translations") is not None:
-            lines.append(f"- Translations: {_fmt(initial_readme.get('translations'))} total")
-        if initial_readme.get("verses_million") is not None:
-            lines.append(f"- Verses: {_fmt(initial_readme.get('verses_million'))} million")
+        if initial_readme.get("word_count") is not None:
+            lines.append(f"- README: {_fmt_int(initial_readme.get('word_count'))} words · {len(initial_readme.get('sections') or [])} sections")
     if initial_code:
+        extensions = initial_code.get("by_extension") or {}
+        ext_text = ", ".join(f"{ext} {count}" for ext, count in extensions.items()) if extensions else "no code files"
         lines.append(
-            f"- Code at tag: {initial_code.get('lines')} lines across "
-            f"{initial_code.get('files')} code files "
-            f"({initial_code.get('swift_files')} Swift, {initial_code.get('kotlin_files')} Kotlin)"
+            f"- Code at tag: {_fmt_int(initial_code.get('lines'))} lines across "
+            f"{_fmt_int(initial_code.get('files'))} files ({ext_text})"
         )
     features = initial_readme.get("features") or []
     if features:
         lines.append("")
-        lines.append("What shipped (from the v1.0.0 README):")
+        lines.append(f"What shipped (from the {initial_tag} README):")
         lines.append("")
         for feat in features:
             detail = f" — {feat['detail']}" if feat.get("detail") else ""
@@ -121,7 +121,7 @@ def render_markdown(snapshot: dict[str, Any]) -> str:
     since_first = snapshot.get("since_first_release") or {}
     lines.append("## What changed since the first release")
     lines.append("")
-    lines.append(f"- Merged PRs since `{initial.get('tag', 'v1.0.0')}`: **{since_first.get('merged_pr_count', 'unavailable')}**")
+    lines.append(f"- Merged PRs since `{initial_tag}`: **{since_first.get('merged_pr_count', 'unavailable')}**")
     by_category = since_first.get("by_category") or {}
     if by_category:
         lines.append("")
@@ -186,9 +186,14 @@ def render_markdown(snapshot: dict[str, Any]) -> str:
     diff = growth.get("diff_since_initial")
     if diff:
         lines.append(
-            f"- Files changed since `{initial.get('tag', 'v1.0.0')}`: {diff['files_changed']} "
+            f"- Files changed since `{initial_tag}`: {diff['files_changed']} "
             f"(+{diff['insertions']}/−{diff['deletions']})"
         )
+    words = growth.get("readme_words")
+    if words and words.get("initial") is not None and words.get("current") is not None:
+        delta = words.get("delta")
+        delta_text = f" ({'+' if (delta or 0) >= 0 else ''}{delta})" if delta is not None else ""
+        lines.append(f"- README words: {words.get('initial')} → {words.get('current')}{delta_text}")
     platforms = growth.get("platforms")
     if platforms:
         lines.append(

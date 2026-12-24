@@ -111,17 +111,6 @@ class AskService:
                     if entry["role"] == "owner":
                         normalized["reply_id"] = entry.get("reply_id") if isinstance(entry.get("reply_id"), str) else None
                     else:
-                        failovers = []
-                        raw_failovers = entry.get("model_failovers")
-                        if isinstance(raw_failovers, list):
-                            for item in raw_failovers[:4]:
-                                if isinstance(item, dict) and isinstance(item.get("model"), str):
-                                    failovers.append(
-                                        {
-                                            "model": item["model"][:80],
-                                            "error": item.get("error")[:240] if isinstance(item.get("error"), str) else "",
-                                        }
-                                    )
                         normalized.update(
                             {
                                 "reply_to": entry.get("reply_to") if isinstance(entry.get("reply_to"), str) else None,
@@ -132,7 +121,6 @@ class AskService:
                                 "stopped": bool(entry.get("stopped", False)),
                                 "truncated": bool(entry.get("truncated", False)),
                                 "model": entry.get("model") if isinstance(entry.get("model"), str) else None,
-                                "model_failovers": failovers,
                             }
                         )
                     if normalized["status"] in {"queued", "running"}:
@@ -338,7 +326,7 @@ class AskService:
         reply_id: str,
         timeout: float,
     ) -> dict[str, Any]:
-        """Run one model attempt; returns status/error/text for _process failover."""
+        """Run one model attempt; returns status/error/text for _process."""
         bridge = self.services.bridge
         settings = self.settings
 
@@ -440,7 +428,6 @@ class AskService:
                 self._persist_locked()
                 return
             master["model"] = model
-            master["model_failovers"] = []
         result = self._run_attempt(
             owner,
             master,
@@ -459,7 +446,6 @@ class AskService:
         if status == "done":
             with self.lock:
                 master["model"] = model
-                master["model_failovers"] = []
                 self._finalize_locked(owner, master, "done", text=result.get("text"), truncated=bool(result.get("truncated")))
                 self._persist_locked()
             return
@@ -523,7 +509,6 @@ class AskService:
                 "stopped": False,
                 "truncated": False,
                 "model": None,
-                "model_failovers": [],
             }
             position = len(self.queue) + 1
             self.messages.extend([owner, master])

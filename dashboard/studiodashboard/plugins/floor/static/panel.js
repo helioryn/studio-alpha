@@ -59,31 +59,37 @@ function plural(n, one, many) {
   return n === 1 ? one : (many || one + "s");
 }
 
-function contextLine(ctx) {
-  if (!ctx || !ctx.line) return null;
-  const wrap = ui.h("span", { class: "floor-context", dataset: { kind: ctx.kind } });
-  if (ctx.kind === "task") {
-    wrap.appendChild(ui.h("span", { class: "floor-task-id", text: ctx.taskId || "Task" }));
-    if (ctx.taskTitle) {
-      wrap.appendChild(ui.h("span", { class: "floor-context-sep", attrs: { "aria-hidden": "true" }, text: "·" }));
-      wrap.appendChild(ui.h("span", { class: "floor-context-text", text: ctx.taskTitle }));
-    }
-  } else {
-    wrap.appendChild(ui.h("span", { class: "floor-context-text", text: ctx.line }));
+function setBadge(badge, name) {
+  if (!badge) return;
+  ui.clear(badge);
+  if (!name) {
+    badge.hidden = true;
+    return;
   }
-  return wrap;
+  badge.hidden = false;
+  badge.appendChild(ui.icon(name, 10));
 }
 
-function shuttleParts() {
+function shuttleParts(node, card) {
   const wrap = ui.h("span", {
     class: "floor-shuttle",
     dataset: { mode: "rest", pos: "0", fill: "0" },
     attrs: { "aria-hidden": "true" },
   });
   const rail = ui.h("span", { class: "floor-shuttle-rail" });
-  rail.append(ui.h("span", { class: "floor-shuttle-fill" }), ui.h("span", { class: "floor-shuttle-thumb" }));
+  const fill = ui.h("span", { class: "floor-shuttle-fill" });
+  const orb = ui.h("span", {
+    class: "floor-orb floor-shuttle-orb",
+    dataset: { colour: card.colour, state: card.state, ring: card.cue.ring },
+  });
+  orb.appendChild(ui.icon(roleIcon(node), 16));
+  orb.appendChild(ui.h("span", { class: "floor-orb-pulse", attrs: { "aria-hidden": "true" } }));
+  const badge = ui.h("span", { class: "floor-orb-badge", attrs: { "aria-hidden": "true" } });
+  setBadge(badge, card.cue.badge);
+  orb.appendChild(badge);
+  rail.append(fill, orb);
   wrap.appendChild(rail);
-  return { wrap: wrap, sig: "" };
+  return { wrap: wrap, orb: orb, badge: badge, sig: "" };
 }
 
 function applyShuttle(ref, model) {
@@ -133,50 +139,19 @@ function buildNodeButton(node, opts) {
   const options = opts || {};
   const nodes = options.nodes || {};
   const context = Boolean(options.context);
-  const variant = options.variant === "card" ? "card" : "pod";
-  const stale = Boolean(options.stale);
-  const colour = M.colourKey(node.colour);
   const card = M.cardModel(node, nodes);
-  const missingTitle = !card.name || card.name === "unknown" ? "Untitled session" : card.name + (card.role ? " — " + card.role : "");
+  const colour = card.colour || M.colourKey(node.colour);
+  const missingTitle = !M.nodeName(node) || M.nodeName(node) === "unknown" ? "Untitled session" : M.nodeName(node);
   const button = ui.h("button", {
     type: "button",
-    class: "floor-node-btn " + (variant === "card" ? "floor-card" : "floor-pod") + (context ? " is-context" : ""),
+    class: "floor-node-btn floor-lane" + (context ? " is-context" : ""),
     dataset: { id: node.session_id, state: card.state, colour: colour },
     attrs: { "aria-haspopup": "dialog", "aria-label": card.ariaLabel || missingTitle, title: card.title || missingTitle },
   });
-  const orb = ui.h("span", {
-    class: "floor-orb",
-    dataset: { colour: colour, state: card.state },
-    attrs: { "aria-hidden": "true" },
-  });
-  orb.appendChild(ui.icon(roleIcon(node), 22));
-  orb.appendChild(ui.h("span", { class: "floor-orb-pulse", attrs: { "aria-hidden": "true" } }));
-  button.appendChild(orb);
-
-  const main = ui.h("span", { class: "floor-node-main" });
-  const head = ui.h("span", { class: "floor-node-head" });
-  head.appendChild(ui.h("span", { class: "floor-name", text: card.name }));
-  if (card.role) head.appendChild(ui.h("span", { class: "floor-role", text: card.role }));
-  main.appendChild(head);
-
-  const meta = ui.h("span", { class: "floor-node-meta" });
-  if (card.project) meta.appendChild(ui.h("span", { class: "floor-project", text: card.project, attrs: { title: card.project } }));
-  const state = ui.h("span", { class: "floor-state", dataset: { state: card.state }, attrs: { title: card.stateText } });
-  state.appendChild(ui.h("span", { class: "floor-state-dot", attrs: { "aria-hidden": "true" } }));
-  const stateText = ui.h("span", { class: "floor-state-text", text: card.stateText });
-  state.appendChild(stateText);
-  meta.appendChild(state);
-  if (context && card.state !== "waiting") meta.appendChild(ui.h("span", { class: "floor-context-tag", text: "parent" }));
-  main.appendChild(meta);
-
-  const line = contextLine(M.nodeContext(node));
-  if (line) main.appendChild(line);
-  const shuttle = shuttleParts();
+  const shuttle = shuttleParts(node, card);
   applyShuttle(shuttle, card.shuttle);
-  main.appendChild(shuttle.wrap);
-  button.appendChild(main);
-
-  return { button, shuttle, state, stateText, orb, cardSig: card.state + "|" + card.stateText + "|" + card.ariaLabel, node, context };
+  button.appendChild(shuttle.wrap);
+  return { button, shuttle, orb: shuttle.orb, badge: shuttle.badge, cardSig: card.state + "|" + card.stateText + "|" + card.ariaLabel, node, context };
 }
 
 function withStale(view, stale) {
@@ -225,7 +200,7 @@ export function createPanel(ctx) {
     fetchError: null,
     view: "graph",
     selected: null,
-    lastFocus: null,
+    lastFocusId: "",
     refs: new Map(),
     sig: "",
     statusSig: "",
@@ -252,7 +227,7 @@ export function createPanel(ctx) {
     copy.appendChild(ui.h("h1", { id: "floor-title", text: "The Floor" }));
     copy.appendChild(ui.h("p", {
       class: "panel-lead",
-      text: "Live sessions on the Studio floor — icons, project and task for every agent; open a card for its real activity from OpenCode.",
+      text: "Live sessions on the Studio floor — each agent is an icon on its task rail; open one for its project, task and real activity from OpenCode.",
     }));
     head.appendChild(copy);
     const actions = ui.h("div", { class: "floor-head-actions" });
@@ -412,7 +387,7 @@ export function createPanel(ctx) {
     const quiet = ui.h("p", { class: "floor-quiet", hidden: true });
     stage.append(quiet, svg);
     el.stageHost.appendChild(stage);
-    return { stage, svg, dotsG, edgeG, nodeG, hubG, quiet, dotsKey: "", edgeEls: new Map() };
+    return { stage, svg, dotsG, edgeG, nodeG, hubG, quiet, dotsKey: "", edgeEls: new Map(), edges: [] };
   }
 
   function renderGraph(vm) {
@@ -444,18 +419,14 @@ export function createPanel(ctx) {
       });
     }
 
-    // Edges are reconciled in place keyed by from->to: untouched paths keep their dash animation.
-    const seen = new Set();
-    layout.edges.forEach((edge) => {
-      const key = M.edgeKey(edge.from, edge.to);
-      seen.add(key);
-      let item = g.edgeEls.get(key);
-      if (!item) {
-        const path = ui.svgEl("path", {});
-        g.edgeG.appendChild(path);
-        item = { path: path, d: null, active: null };
-        g.edgeEls.set(key, item);
-      }
+    // Edges are reconciled in place from the model's edgeDiff plan: untouched paths keep
+    // their dash animation, only changed geometry/classes are touched.
+    const nextByKey = {};
+    layout.edges.forEach((edge) => { nextByKey[M.edgeKey(edge.from, edge.to)] = edge; });
+    const plan = M.edgeDiff(g.edges || [], layout.edges);
+    const applyEdge = (key, edge) => {
+      const item = g.edgeEls.get(key);
+      if (!item || !edge) return;
       if (item.d !== edge.d) {
         item.path.setAttribute("d", edge.d);
         item.d = edge.d;
@@ -466,20 +437,27 @@ export function createPanel(ctx) {
         item.path.setAttribute("marker-end", active ? "url(#floor-arrow-hot)" : "url(#floor-arrow)");
         item.active = active;
       }
+    };
+    plan.created.forEach((key) => {
+      const path = ui.svgEl("path", {});
+      g.edgeG.appendChild(path);
+      g.edgeEls.set(key, { path: path, d: null, active: null });
+      applyEdge(key, nextByKey[key]);
     });
-    Array.from(g.edgeEls.keys()).forEach((key) => {
-      if (seen.has(key)) return;
-      const stale = g.edgeEls.get(key);
-      if (stale && stale.path && stale.path.parentNode) stale.path.parentNode.removeChild(stale.path);
+    plan.updated.forEach((key) => applyEdge(key, nextByKey[key]));
+    plan.removed.forEach((key) => {
+      const item = g.edgeEls.get(key);
+      if (item && item.path && item.path.parentNode) item.path.parentNode.removeChild(item.path);
       g.edgeEls.delete(key);
     });
+    g.edges = layout.edges;
 
     ui.clear(g.nodeG);
     vm.graphNodes.forEach((entry) => {
       const pos = layout.nodes[entry.node.session_id];
       if (!pos) return;
       const fo = ui.svgEl("foreignObject", { x: pos.x, y: pos.y, width: pos.width, height: pos.height });
-      const built = buildNodeButton(entry.node, { context: entry.context, variant: "pod", stale: isStaleView(), nodes: st.model.nodes });
+      const built = buildNodeButton(entry.node, { context: entry.context, nodes: st.model.nodes });
       built.button.addEventListener("click", () => openNode(entry.node.session_id));
       st.refs.set(entry.node.session_id, built);
       fo.appendChild(built.button);
@@ -509,7 +487,7 @@ export function createPanel(ctx) {
       }));
     }
     vm.graphNodes.forEach((entry) => {
-      const built = buildNodeButton(entry.node, { context: entry.context, variant: "card", stale: isStaleView(), nodes: st.model.nodes });
+      const built = buildNodeButton(entry.node, { context: entry.context, nodes: st.model.nodes });
       built.button.addEventListener("click", () => openNode(entry.node.session_id));
       st.refs.set(entry.node.session_id, built);
       list.appendChild(built.button);
@@ -553,14 +531,15 @@ export function createPanel(ctx) {
     const nodes = st.model.nodes || {};
     const card = M.cardModel(node, nodes);
     applyShuttle(ref.shuttle, card.shuttle);
-    const sig = card.state + "|" + card.stateText + "|" + card.project + "|" + card.taskLine + "|" + card.ariaLabel;
+    const sig = card.state + "|" + card.stateText + "|" + card.ariaLabel;
     if (ref.cardSig === sig) return;
     ref.cardSig = sig;
     if (ref.button.dataset.state !== card.state) ref.button.dataset.state = card.state;
-    if (ref.orb) ref.orb.dataset.state = card.state;
-    if (ref.state) ref.state.dataset.state = card.state;
-    if (ref.state) ref.state.setAttribute("title", card.stateText);
-    if (ref.stateText) ref.stateText.textContent = card.stateText;
+    if (ref.orb) {
+      ref.orb.dataset.state = card.state;
+      ref.orb.dataset.ring = card.cue.ring;
+    }
+    if (ref.badge) setBadge(ref.badge, card.cue.badge);
     ref.button.setAttribute("aria-label", card.ariaLabel);
     ref.button.setAttribute("title", card.title);
   }
@@ -676,31 +655,80 @@ export function createPanel(ctx) {
     root.dataset.stale = stale ? "true" : "false";
     const mode = currentMode();
     const vm = M.visualModel(st.model);
-    const sig = structureSignature(st.model, mode, vm) + (stale ? "|stale" : "|fresh");
+    const emptyModel = M.floorEmptyModel(effective, vm);
+    const calm = emptyModel.calm;
+    const calmSig = "calm|" + emptyModel.total + "|" + emptyModel.errors + "|" + emptyModel.unknown + "|" + emptyModel.idle + "|" + (emptyModel.quota ? 1 : 0);
+    const sig = (calm ? calmSig : structureSignature(st.model, mode, vm)) + (stale ? "|stale" : "|fresh");
     if (sig !== st.sig) {
       st.sig = sig;
-      renderStage(vm, mode);
-    } else {
+      if (calm) renderCalm(emptyModel);
+      else renderStage(vm, mode);
+    } else if (!calm) {
       updateLive();
     }
+    const hideToggle = calm || Boolean(effective.fetchError) || effective.available === false || effective.status === "unavailable";
+    if (el.viewSeg) el.viewSeg.dataset.hidden = hideToggle ? "true" : "false";
     updateHeader(effective);
     updateBanners(effective);
     updateSummary(vm, effective);
     updateSheet();
-    updateEmpty(effective, vm);
+    updateEmpty(effective, vm, emptyModel);
     if (st.model.generated_at) ctx.setAsOf(st.model.generated_at);
-    announceChanges(effective, options);
+    announceChanges(effective, options, emptyModel);
     manageAnim();
   }
 
+  function renderCalm(empty) {
+    st.graph = null;
+    st.refs = new Map();
+    el.stageHost.dataset.mode = "calm";
+    ui.clear(el.stageHost);
+    const section = ui.h("section", { class: "floor-calm", attrs: { "aria-labelledby": "floor-calm-title" } });
+    const orb = ui.h("span", { class: "floor-calm-orb", attrs: { "aria-hidden": "true" } });
+    orb.appendChild(ui.icon("pause", 18));
+    section.appendChild(orb);
+    const copy = ui.h("div", { class: "floor-calm-copy", attrs: { role: "status", "aria-live": "polite" } });
+    copy.appendChild(ui.h("h2", { id: "floor-calm-title", class: "floor-calm-title", text: empty.title }));
+    copy.appendChild(ui.h("p", { class: "floor-calm-sub", text: empty.subline }));
+    if (empty.quotaLine) {
+      const quota = ui.h("p", { class: "floor-calm-quota" });
+      quota.appendChild(ui.icon("alert", 13));
+      quota.appendChild(ui.h("span", { text: empty.quotaLine }));
+      copy.appendChild(quota);
+    }
+    section.appendChild(copy);
+    if (empty.countsLine) {
+      const foot = ui.h("div", { class: "floor-calm-foot" });
+      foot.appendChild(ui.h("span", { class: "floor-calm-counts", text: empty.countsLine }));
+      if (empty.total > 0) {
+        const restingBtn = ui.h("button", {
+          type: "button",
+          class: "floor-calm-link",
+          dataset: { id: "calm-resting" },
+          text: "View resting sessions",
+        });
+        restingBtn.addEventListener("click", () => openResting());
+        foot.appendChild(restingBtn);
+      }
+      section.appendChild(foot);
+    }
+    el.stageHost.appendChild(section);
+    el.empty.hidden = true;
+  }
+
   // Polite live-region updates only when something genuinely changed (never on every 1 s poll).
-  function announceChanges(effective, options) {
+  function announceChanges(effective, options, emptyModel) {
     if (options.silent) return;
     const status = M.statusSummary(effective);
     const transitions = (st.model.transitions || []).map((t) => t.type + ":" + t.id + ":" + t.to).join(",");
-    const key = status.tone + "|" + status.label + "|" + transitions + "|" + (st.model.recovered ? "1" : "0");
+    const calmKey = emptyModel && emptyModel.calm
+      ? "calm|" + emptyModel.total + "|" + emptyModel.errors + "|" + (emptyModel.quota ? 1 : 0)
+      : "";
+    const key = (calmKey || (status.tone + "|" + status.label + "|" + transitions + "|" + (st.model.recovered ? "1" : "0")));
     if (key === st.announceKey) return;
     st.announceKey = key;
+    // Calm state announces through its own role="status" card copy (single path; no duplicate).
+    if (calmKey) return;
     const text = M.describeTransitions(st.model);
     if (text) ctx.announce(text);
     else if (options.initial && status.tone !== "ok") {
@@ -708,8 +736,12 @@ export function createPanel(ctx) {
     }
   }
 
-  function updateEmpty(model, vm) {
+  function updateEmpty(model, vm, emptyModel) {
     const total = Object.keys(st.model.nodes).length;
+    if (emptyModel && emptyModel.calm) {
+      el.empty.hidden = true;
+      return;
+    }
     if (total > 0) {
       el.empty.hidden = true;
       return;
@@ -733,6 +765,7 @@ export function createPanel(ctx) {
     el.empty.hidden = true;
     root.dataset.available = "0";
     root.dataset.stale = "true";
+    if (el.viewSeg) el.viewSeg.dataset.hidden = "true";
     st.graph = null;
     ui.clear(el.stageHost);
     el.stageHost.dataset.mode = "error";
@@ -816,6 +849,22 @@ export function createPanel(ctx) {
     focusSheet();
   }
 
+  function focusedKey() {
+    const active = document.activeElement;
+    return M.focusKeyFromDataset(active && active.dataset ? active.dataset : null);
+  }
+
+  // Resolve the opening control by id after any re-render (pods/hubs/calm link may be new nodes).
+  function resolveFocusTarget(id) {
+    if (!id) return null;
+    const ref = st.refs.get(id);
+    if (ref && ref.button) return ref.button;
+    const byId = Array.from(el.stageHost.querySelectorAll("[data-id]")).find((node) => node.dataset.id === id);
+    if (byId) return byId;
+    const hubs = Array.from(el.stageHost.querySelectorAll(".floor-hub[data-key]"));
+    return hubs.find((node) => node.dataset.key === id) || null;
+  }
+
   function closeSheet() {
     if (el.sheetBackdrop.hidden) return;
     el.sheetBackdrop.hidden = true;
@@ -823,15 +872,16 @@ export function createPanel(ctx) {
     st.selected = null;
     st.sheetSig = "";
     st.sheetActivity = null;
-    const target = st.lastFocus;
-    st.lastFocus = null;
+    const id = st.lastFocusId;
+    st.lastFocusId = "";
+    const target = resolveFocusTarget(id);
     if (target && target.focus) { try { target.focus(); } catch (_) { /* ignore */ } }
   }
 
   function openNode(id) {
     if (!st.model || !st.model.nodes[id]) return;
     const alreadyOpen = !el.sheetBackdrop.hidden;
-    if (!alreadyOpen) st.lastFocus = document.activeElement;
+    if (!alreadyOpen) st.lastFocusId = focusedKey();
     st.selected = { type: "node", id: id };
     st.sheetSig = "";
     renderSheet();
@@ -844,8 +894,19 @@ export function createPanel(ctx) {
     const group = vm.groups.find((g) => g.key === key);
     if (!group) return;
     const alreadyOpen = !el.sheetBackdrop.hidden;
-    if (!alreadyOpen) st.lastFocus = document.activeElement;
+    if (!alreadyOpen) st.lastFocusId = focusedKey();
     st.selected = { type: "cluster", key: key };
+    st.sheetSig = "";
+    renderSheet();
+    if (alreadyOpen) focusSheet();
+    else openSheet();
+  }
+
+  function openResting() {
+    if (!st.model) return;
+    const alreadyOpen = !el.sheetBackdrop.hidden;
+    if (!alreadyOpen) st.lastFocusId = focusedKey();
+    st.selected = { type: "resting" };
     st.sheetSig = "";
     renderSheet();
     if (alreadyOpen) focusSheet();
@@ -885,10 +946,7 @@ export function createPanel(ctx) {
     if (st.selected.type === "node") {
       const node = st.model.nodes[st.selected.id];
       if (!node) {
-        const restore = st.lastFocus;
-        st.lastFocus = null;
         closeSheet();
-        if (restore && restore.focus) { try { restore.focus(); } catch (_) { /* ignore */ } }
         return;
       }
       const sig = "node|" + nodeSheetSig(node);
@@ -910,7 +968,54 @@ export function createPanel(ctx) {
       if (st.sheetSig === sig) return;
       st.sheetSig = sig;
       renderClusterSheet(group);
+    } else if (st.selected.type === "resting") {
+      const vm = M.visualModel(st.model);
+      if (!vm.groups.length) {
+        closeSheet();
+        return;
+      }
+      const sig = "resting|" + vm.groups.map((g) => g.key + ":" + g.count).join(",");
+      if (st.sheetSig === sig) return;
+      st.sheetSig = sig;
+      renderRestingSheet(vm.groups);
     }
+  }
+
+  function renderRestingSheet(groups) {
+    el.sheetTitle.textContent = "Resting sessions";
+    ui.clear(el.sheetBody);
+    st.sheetActivity = null;
+    const total = groups.reduce((sum, g) => sum + g.count, 0);
+    el.sheetBody.appendChild(ui.h("p", {
+      class: "floor-sheet-note",
+      text: "Nothing is running right now. " + total + " resting " + plural(total, "session") + " grouped by project and state.",
+    }));
+    const list = ui.h("div", { class: "floor-cluster-list" });
+    groups.forEach((group) => {
+      const bucket = group.bucket === "error" || group.bucket === "unknown" ? group.bucket : "idle";
+      const countText = M.bucketLabel(bucket, group.count);
+      const row = ui.h("button", {
+        type: "button",
+        class: "floor-cluster-item",
+        dataset: { id: "group:" + group.key, key: group.key, bucket: bucket },
+        attrs: { "aria-haspopup": "dialog", "aria-label": group.label + " — " + countText + "; show sessions" },
+      });
+      const orb = ui.h("span", {
+        class: "floor-orb floor-cluster-item-orb",
+        dataset: { colour: "stone", state: bucket === "error" ? "error" : bucket === "unknown" ? "unknown" : "idle", ring: bucket === "error" ? "solid" : "dashed" },
+        attrs: { "aria-hidden": "true" },
+      });
+      orb.appendChild(ui.icon(bucket === "error" ? "alert" : "dots", 15));
+      row.appendChild(orb);
+      const copy = ui.h("span", { class: "floor-cluster-item-copy" });
+      copy.appendChild(ui.h("strong", { text: group.label }));
+      copy.appendChild(ui.h("span", { class: "floor-cluster-item-meta", text: countText }));
+      row.appendChild(copy);
+      row.appendChild(ui.icon("right", 15));
+      row.addEventListener("click", () => openCluster(group.key));
+      list.appendChild(row);
+    });
+    el.sheetBody.appendChild(list);
   }
 
   function renderNodeSheet(node) {
@@ -927,12 +1032,16 @@ export function createPanel(ctx) {
     ui.clear(el.sheetBody);
 
     const ident = ui.h("div", { class: "floor-sheet-ident" });
+    const cue = M.stateCue(pstate);
     const orb = ui.h("span", {
       class: "floor-orb floor-sheet-orb",
-      dataset: { colour: M.colourKey(node.colour), state: pstate },
+      dataset: { colour: M.colourKey(node.colour), state: pstate, ring: cue.ring },
       attrs: { "aria-hidden": "true" },
     });
     orb.appendChild(ui.icon(roleIcon(node), 20));
+    const sheetBadge = ui.h("span", { class: "floor-orb-badge", attrs: { "aria-hidden": "true" } });
+    setBadge(sheetBadge, cue.badge);
+    orb.appendChild(sheetBadge);
     ident.appendChild(orb);
     const identCopy = ui.h("div", { class: "floor-sheet-ident-copy" });
     identCopy.appendChild(ui.h("p", { class: "floor-sheet-name", text: name + (role && role !== name ? " — " + role : "") }));
@@ -996,7 +1105,8 @@ export function createPanel(ctx) {
     addKvRow(dl, "Busy since", node.timestamps && node.timestamps.busy_at ? C.fmtTime(node.timestamps.busy_at) : "");
     addKvRow(dl, "Idle since", node.timestamps && node.timestamps.idle_at ? C.fmtTime(node.timestamps.idle_at) : "");
     if (node.listed === false) addKvRow(dl, "Listed", "not in the session list (active session merged directly)");
-    if (ctx.projectMatched === false && ctx.project) addKvRow(dl, "Project match", "unmatched directory");
+    const matchNote = M.projectMatchNote(node);
+    if (matchNote) addKvRow(dl, "Project match", matchNote);
     addKvRow(dl, "Session id", node.session_id);
     el.sheetBody.appendChild(dl);
   }

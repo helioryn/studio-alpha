@@ -1,8 +1,7 @@
 {
   "schema": 1,
   "owner": {
-    "name": "",
-    "email": ""
+    "name": ""
   },
   "webhook": {
     "enabled": false,

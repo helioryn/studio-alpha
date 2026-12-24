@@ -384,11 +384,31 @@
     if (node && node.stream && typeof node.stream.steps === "number") steps = Math.max(0, Math.floor(node.stream.steps));
     else steps = wordCount(shown);
     if (mode === "rest") {
-      return { mode: "rest", steps: 0, pos: 0, fill: 0, sweep: false, reducedFill: 0 };
+      return {
+        mode: "rest", steps: 0, pos: 0, fill: 0, sweep: false, reducedFill: 0,
+        iconPos: 0, iconBob: false, iconSweep: false, reducedPos: 0,
+      };
     }
     var pos = mode === "sweep" ? 0 : shuttlePosition(steps);
     var fill = shuttleFill(steps);
-    return { mode: mode, steps: steps, pos: pos, fill: fill, sweep: mode === "sweep", reducedFill: fill };
+    return {
+      mode: mode, steps: steps, pos: pos, fill: fill, sweep: mode === "sweep", reducedFill: fill,
+      iconPos: pos, iconBob: true, iconSweep: mode === "sweep", reducedPos: 0,
+    };
+  }
+
+  // Shape/pulse cue so state is legible from the icon alone (never colour-only).
+  var STATE_CUES = {
+    working: { ring: "solid", pulse: true, badge: "" },
+    blocked: { ring: "double", pulse: false, badge: "pause" },
+    waiting: { ring: "dashed", pulse: false, badge: "dots" },
+    error: { ring: "solid", pulse: false, badge: "alert" },
+    unknown: { ring: "dashed", pulse: false, badge: "dash" },
+    idle: { ring: "none", pulse: false, badge: "" },
+  };
+
+  function stateCue(state) {
+    return STATE_CUES[str(state)] || STATE_CUES.unknown;
   }
 
   function activityAriaText(node) {
@@ -431,34 +451,140 @@
     return truncateText(cardAriaLabel(node, nodes), 260);
   }
 
-  // What the card face may show: icon, name/role, project, task line, state + shuttle. The
-  // activity sentence is intentionally absent here — it lives in ariaLabel/title and the sheet.
+  // Icon-only face model (no card chrome, no visible text): the bare agent icon + task rail.
+  // Name/role/project/task/state/activity live in ariaLabel/title and the detail sheet.
   function cardModel(node, nodes) {
-    var ctx = nodeContext(node);
     var pstate = presentationState(node, nodes);
     var winfo = pstate === "waiting" ? waitingInfo(node, nodes) : { waiting: false, count: 0, names: [], label: "" };
     var stateText = pstate === "waiting" ? (winfo.label || "waiting") : stateLabel(node && node.state);
+    var shuttle = shuttleModel(node, nodes);
     return {
-      name: nodeName(node),
-      role: nodeRole(node) && nodeRole(node) !== nodeName(node) ? nodeRole(node) : "",
-      project: ctx.project,
-      taskLine: ctx.line,
-      taskKind: ctx.kind,
+      id: str(node && node.session_id),
+      colour: colourKey(node && node.colour),
       state: pstate,
       stateText: stateText,
       waiting: pstate === "waiting",
       waitingCount: winfo.count,
-      bob: pstate === "working",
-      shuttle: shuttleModel(node, nodes),
+      cue: stateCue(pstate),
+      shuttle: shuttle,
+      iconPos: shuttle.mode === "rest" ? 0 : shuttle.pos,
+      iconBob: shuttle.mode !== "rest",
+      iconSweep: shuttle.sweep,
+      reducedPos: 0,
+      // The card/lane container itself never moves or shows text or borders.
+      bob: false,
+      visibleText: "",
       ariaLabel: cardAriaLabel(node, nodes),
       title: cardTitle(node, nodes),
     };
+  }
+
+  // --- calm "nothing running" state (T-162) ---------------------------------
+
+  // Bare "quota" is not enough (e.g. "disk quota", "quota settings"): require usage/model/token
+  // context or an exhaustion verb next to quota. Real messages like "Workspace usage limit
+  // reached" and "token limit reached" stay detected.
+  var QUOTA_RE = /(?:\bworkspace\s+usage\s+limit\b|\busage\s+limit\b|\btoken\s+limit\b|\bout\s+of\s+tokens?\b|\btokens?\s+exhausted\b|\binsufficient\s+(?:quota|credits?)\b|\b(?:usage|model|token|api|account|workspace)\b[^\n]{0,30}\bquota\b|\bquota\b[^\n]{0,30}\b(?:reached|exceeded|limit|exhausted)\b)/i;
+
+  function errorTextsFor(node) {
+    var texts = [];
+    if (!node || typeof node !== "object") return texts;
+    if (node.activity_error) texts.push(str(node.activity_error));
+    if (node.outcome) texts.push(str(node.outcome));
+    var isError = node.state === "error" || Boolean(node.activity_error) || /fail|error|interrupt|cancel/i.test(str(node.outcome));
+    if (isError && node.activity && typeof node.activity === "object" && node.activity.text) {
+      texts.push(str(node.activity.text));
+    }
+    return texts;
+  }
+
+  // True only when real session error data carries a usage/quota/token-limit message.
+  function quotaLimitReached(nodes) {
+    if (!nodes || typeof nodes !== "object") return false;
+    return Object.keys(nodes).some(function (id) {
+      return errorTextsFor(nodes[id]).some(function (text) { return QUOTA_RE.test(text); });
+    });
+  }
+
+  function summaryCountsLine(counts) {
+    var c = counts || {};
+    var bits = [];
+    var total = Number(c.total) || 0;
+    if (!total) return "";
+    bits.push(total + (total === 1 ? " session" : " sessions"));
+    if (c.error) bits.push(c.error + (c.error === 1 ? " error" : " errors"));
+    if (c.unknown) bits.push(c.unknown + " unknown");
+    if (c.idle) bits.push(c.idle + " idle");
+    return bits.join(" · ");
+  }
+
+  // Nothing live (no working/blocked/active/waiting node) and the source is healthy -> the
+  // Floor shows only this calm card. Unavailable/degraded/stale/connection states never qualify.
+  function floorEmptyModel(model, vm) {
+    var nodes = (model && model.nodes) || {};
+    var ids = Object.keys(nodes);
+    var counts = (vm && vm.counts) || {};
+    var live = vm && Array.isArray(vm.live) ? vm.live.length : 0;
+    var status = statusSummary(model);
+    var healthy = Boolean(model) && status.tone === "ok" && !model.fetchError;
+    var calm = healthy && live === 0;
+    var errors = Number(counts.error) || 0;
+    var idle = Number(counts.idle) || 0;
+    var unknown = Number(counts.unknown) || 0;
+    var quota = calm ? quotaLimitReached(nodes) : false;
+    return {
+      calm: calm,
+      healthy: healthy,
+      total: ids.length,
+      errors: errors,
+      idle: idle,
+      unknown: unknown,
+      quota: quota,
+      title: "No agents running at this time.",
+      subline: "The Studio is idle. Agents appear here when work is running.",
+      quotaLine: quota ? "Model quota or token limit reached — agents will reappear when usage resets." : "",
+      countsLine: summaryCountsLine({ total: ids.length, error: errors, unknown: unknown, idle: idle }),
+    };
+  }
+
+  // Focus restore key captured from the active element's dataset (pod data-id or hub data-key).
+  function focusKeyFromDataset(dataset) {
+    if (!dataset || typeof dataset !== "object") return "";
+    if (dataset.id) return str(dataset.id);
+    if (dataset.key) return str(dataset.key);
+    return "";
+  }
+
+  // Honest project-match note: the Studio fallback is not a registered project and is skipped;
+  // other unmatched directories get a plain "not a registered project" note.
+  function projectMatchNote(node) {
+    if (!node || typeof node !== "object") return "";
+    var project = node.project && typeof node.project === "object" ? node.project : null;
+    var legacy = node.location && node.location.project && typeof node.location.project === "object" ? node.location.project : null;
+    var src = project || legacy;
+    if (!src) return "";
+    if (src.matched !== false) return "";
+    if (str(src.id).trim() === "studio" || str(src.label).trim().toLowerCase() === "studio") return "";
+    if (!str(src.label).trim() && !str(src.id).trim()) return "";
+    return "not a registered project";
   }
 
   function summaryPills(vm, model) {
     var counts = (vm && vm.counts) || {};
     var pills = [];
     function plural(n, one, many) { return n === 1 ? one : (many || one + "s"); }
+    var live = (counts.working || 0) + (counts.blocked || 0) + (counts.waiting || 0);
+    if (!live) {
+      // Calm: minimal honest counts only (no working/blocked zeros, no project count).
+      if (counts.total) pills.push(["total", counts.total + " " + plural(counts.total, "session")]);
+      if (counts.error) pills.push(["error", counts.error + " " + plural(counts.error, "error")]);
+      if (counts.unknown) pills.push(["unknown", counts.unknown + " unknown"]);
+      if (counts.idle) pills.push(["idle", counts.idle + " idle"]);
+      if (model && (model.available === false || model.stale || model.fetchError)) {
+        pills.unshift(["unknown", "last known view"]);
+      }
+      return pills;
+    }
     if (counts.working) pills.push(["working", counts.working + " working"]);
     if (counts.blocked) pills.push(["blocked", counts.blocked + " blocked"]);
     if (counts.waiting) pills.push(["waiting", counts.waiting + " waiting"]);
@@ -1017,13 +1143,14 @@
 
   // --- deterministic graph layout ------------------------------------------
 
-  var POD_W = 276;
-  var POD_H = 120;
+  // Bare icon lanes (icon travels along its task rail inside this box; no card chrome).
+  var POD_W = 140;
+  var POD_H = 78;
   var HUB_W = 232;
   var HUB_H = 88;
-  var POD_GAP = 28;
+  var POD_GAP = 26;
   var HUB_GAP = 16;
-  var PAD = 22;
+  var PAD = 24;
 
   function rectEdge(cx, cy, w, h, tx, ty) {
     var dx = tx - cx;
@@ -1042,7 +1169,7 @@
     var groups = (model && model.groups) || [];
     var edgesModel = (model && model.edges) || [];
     var liveCount = graphNodes.length;
-    var cols = liveCount <= 1 ? 1 : liveCount <= 4 ? 2 : liveCount <= 9 ? 3 : 4;
+    var cols = liveCount <= 1 ? 1 : liveCount <= 4 ? 2 : liveCount <= 9 ? 3 : liveCount <= 14 ? 4 : 5;
     var rows = liveCount ? Math.ceil(liveCount / cols) : 0;
     var gridW = liveCount ? cols * POD_W + (cols - 1) * POD_GAP : 0;
     var gridH = liveCount ? rows * POD_H + (rows - 1) * POD_GAP : 0;
@@ -1271,6 +1398,11 @@
     cardAriaLabel: cardAriaLabel,
     cardTitle: cardTitle,
     cardModel: cardModel,
+    stateCue: stateCue,
+    quotaLimitReached: quotaLimitReached,
+    floorEmptyModel: floorEmptyModel,
+    focusKeyFromDataset: focusKeyFromDataset,
+    projectMatchNote: projectMatchNote,
     summaryPills: summaryPills,
     isForeground: isForeground,
     isClusterBucket: isClusterBucket,

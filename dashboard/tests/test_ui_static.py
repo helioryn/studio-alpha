@@ -296,12 +296,10 @@ class DesignSystemChecks(unittest.TestCase):
         # Partial/unavailable checks styling + copy.
         self.assertIn(".checks-repo.is-unavailable", css)
         self.assertIn("Checks partial —", _read("core.js"))
-        # Verses copy comes from the helper: no doubled units, no hardcoded translation name.
-        self.assertIn("C.versesText(", all_js)
-        self.assertNotIn('verses_label + " million', all_js)
-        self.assertNotIn('+ "M verses"', all_js)
-        self.assertIn("C.newTranslationLabel(", all_js)
-        self.assertNotIn('"Türkçe · new"', all_js)
+        # Releases panel uses generic README facts (no product-specific metrics).
+        self.assertIn("README facts", _all_js()["releases/panel.js"])
+        self.assertNotIn("Translations", _all_js()["releases/panel.js"])
+        self.assertNotIn("Verses", _all_js()["releases/panel.js"])
         # issues.by_label guarded in full tables.
         self.assertNotIn("issues.by_label.bug", all_js)
         self.assertIn("issues.by_label || {}", all_js)
@@ -372,6 +370,12 @@ class DesignSystemChecks(unittest.TestCase):
             ("#d6cbb9", "#0f1215", "floor project chip on ink-850"),
             ("#b7ac99", "#0f1215", "floor sheet source note on ink-850"),
             ("#f3ecdf", "#0f1215", "floor sheet task title on ink-850"),
+            # Floor calm empty card + quota hint
+            ("#f3ecdf", "#13171b", "floor calm title on ink-800"),
+            ("#d6cbb9", "#13171b", "floor calm subline on ink-800"),
+            ("#b7ac99", "#0f1215", "floor calm counts on ink-850"),
+            ("#d6cbb9", "#13171b", "floor calm link on ink-800"),
+            ("#ffd488", "#2a1f0d", "floor calm quota line on warning tint"),
         ]
         for fg, bg, label in pairs:
             with self.subTest(pair=label):
@@ -433,43 +437,70 @@ class DesignSystemChecks(unittest.TestCase):
         floor = _all_js()["floor/panel.js"]
         model = _all_js()["floor/floor-model.js"]
         css = _all_css()["floor/panel.css"]
-        # T-157: task/project helpers + display (pod/card line, project chip, sheet task box).
+        # T-157: task/project helpers + detail sheet task box (no card-face text any more).
         for needle in ("taskLabel", "nodeContext", "cleanTaskStatus", "projectSourceNote", "taskSourceNote"):
             self.assertIn(needle, model)
-        for needle in ("floor-task-id", "floor-context", "floor-sheet-task-box", "floor-sheet-task-status"):
+        for needle in ("floor-task-id", "floor-sheet-task-box", "floor-sheet-task-status"):
             self.assertIn(needle, floor + "\n" + css)
-        # T-158: waiting presentation state, child-driven edge flow, stable edge reconciliation.
+        # T-158: waiting presentation state, child-driven edge flow, edgeDiff used by renderGraph.
         for needle in ("isWaiting", "waitingInfo", "waitingLabel", "presentationState", "edgeFlowActive", "edgeKey", "edgeDiff", "summaryPills"):
             self.assertIn(needle, model)
         self.assertIn("counts.waiting", model)
         self.assertIn('data-tone="waiting"', css)
         self.assertIn('data-state="waiting"', css)
         self.assertIn("edgeEls", floor)
-        self.assertIn("M.edgeKey(", floor)
-        self.assertIn("function edgeDiff", model)
-        # T-159: icon-first cards + word-driven shuttle; no activity sentence on the card face.
-        for needle in ("cardModel", "cardAriaLabel", "shuttleModel", "pingpong", "shuttleFill", "floor-shuttle", "floor-bob"):
+        self.assertIn("M.edgeDiff(", floor)
+        # T-159/T-162: bare icon lanes with the icon travelling on its task rail; no card chrome/text.
+        for needle in ("cardModel", "cardAriaLabel", "shuttleModel", "pingpong", "shuttleFill", "stateCue", "floor-shuttle", "floor-orb-bob", "floor-lane"):
             self.assertIn(needle, model + "\n" + floor + "\n" + css)
+        self.assertNotIn("floor-bob", model + "\n" + floor + "\n" + css)
+        self.assertNotIn("floor-pod", floor + "\n" + css)
+        self.assertNotIn("floor-card", floor + "\n" + css)
         build_src = floor.split("function buildNodeButton", 1)[1].split("function buildHubButton", 1)[0]
         self.assertNotIn("activityParts", build_src)
         self.assertNotIn("floor-activity", build_src)
+        self.assertNotIn("floor-name", build_src)
+        self.assertNotIn("floor-project", build_src)
+        self.assertNotIn("floor-context", build_src)
+        self.assertNotIn("const stale = Boolean(options.stale)", floor)
         self.assertIn("shuttleParts", build_src)
-        self.assertIn("shuttleParts", floor)
         self.assertIn("floor-shuttle", floor)
         self.assertIn("cardModel", build_src)
         self.assertIn("aria-label", build_src)
-        # Word-driven positions and static reduced-motion fill via CSP-safe data attributes.
+        # Word-driven icon positions and static reduced-motion fill via CSP-safe data attributes.
         for pos in range(0, 11):
-            self.assertIn(f'.floor-shuttle[data-pos="{pos}"] .floor-shuttle-thumb', css)
+            self.assertIn(f'.floor-shuttle[data-pos="{pos}"] .floor-shuttle-orb', css)
             self.assertIn(f'.floor-shuttle[data-fill="{pos}"] .floor-shuttle-fill', css)
         self.assertIn("floor-shuttle-sweep", css)
-        self.assertIn("floor-bob", css)
+        self.assertIn("floor-orb-bob", css)
         self.assertIn('data-paused="true"', css)
         self.assertIn("animation-play-state: paused", css)
         reduced = css.split("@media (prefers-reduced-motion: reduce)", 1)[1]
-        self.assertIn(".floor-shuttle-thumb { display: none; }", reduced)
-        self.assertIn(".floor-node-btn", reduced)
-        # Detail sheet keeps the activity text + aria/title expose it.
+        self.assertIn(".floor-shuttle-orb { left: 0 !important; }", reduced)
+        # T-162: calm message-only empty state, quota hint, focus restore by id, project-match wording.
+        for needle in ("floorEmptyModel", "quotaLimitReached", "focusKeyFromDataset", "projectMatchNote", "floor-calm"):
+            self.assertIn(needle, model + "\n" + floor + "\n" + css)
+        for needle in ("No agents running at this time.", "The Studio is idle. Agents appear here when work is running.",
+                       "Model quota or token limit reached — agents will reappear when usage resets.",
+                       "View resting sessions"):
+            self.assertIn(needle, model + "\n" + floor)
+        self.assertIn('role: "status"', floor)
+        # T-165: single calm announcement path (DOM role=status only, no duplicate ctx.announce),
+        # cropped orb cascade fix, and toggle hidden in initial-error / connection-problem states.
+        self.assertNotIn("ctx.announce(emptyModel.title", floor)
+        self.assertIn(".floor-orb.floor-shuttle-orb {", css)
+        orb_rule = css.split(".floor-orb.floor-shuttle-orb {", 1)[1].split("}", 1)[0]
+        self.assertIn("width: 34px", orb_rule)
+        self.assertIn("height: 34px", orb_rule)
+        self.assertIn("position: absolute", orb_rule)
+        init_err = floor.split("function renderInitialError", 1)[1].split("\n  // --- animations", 1)[0]
+        self.assertIn('el.viewSeg.dataset.hidden = "true"', init_err)
+        self.assertIn("hideToggle", floor)
+        self.assertIn("effective.fetchError", floor.split("hideToggle", 1)[1].split(";", 1)[0])
+        self.assertIn("lastFocusId", floor)
+        self.assertIn("resolveFocusTarget", floor)
+        self.assertNotIn("unmatched directory", floor + "\n" + model)
+        # Detail sheet keeps the activity text + aria/title expose everything off the icon face.
         self.assertIn("activityParts(160)", floor)
         self.assertIn("card.ariaLabel", floor)
         self.assertIn("title: card.title", floor)

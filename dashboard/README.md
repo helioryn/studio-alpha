@@ -25,7 +25,7 @@ PORT=4399 HOST=127.0.0.1 STUDIO_DIR=~/studio-alpha/studio python3 -m studiodashb
 - **Python 3.9+** (tested on 3.13) with the standard library only.
 - **OpenCode CLI** (optional but needed for Ask / The Floor / decision wakes):
   installed at `~/.opencode/bin/opencode` or on `PATH`; `OPENCODE_BIN` overrides.
-  Without a configured provider API key (OpenCode Go, OpenCode Zen, or your own
+  Without a configured provider API key (OpenCode Go, OpenCode, or your own
   provider's console key), Ask cannot reply.
 - **git** and an authenticated **`gh` CLI** (optional): GitHub panels/cards, release
   stats and CI retry show an honest `unavailable` / `not configured` state without them.
@@ -93,9 +93,9 @@ panel assets served at `/plugins/<id>/...` with a strict CSP).
 |---|---|---|
 | `status` | Presence, ledger tasks, waiting-on-owner, checks, releases, optional appcast/deploy, disk | read |
 | `activity` | Recent activity river: radar sweeps, active tasks, decisions, audit log | read |
-| `releases` | Release stats for the configured repo/checkout: cadence, PR categories, issues, growth, Markdown report | read |
+| `releases` | Release stats for the configured repo/checkout: tags/cadence (first tag from git), PR categories, issues, code size by extension, generic README facts (intro, platform badge, sections, feature bullets, word count), Markdown report | read |
 | `ask` | Ask the Master: chat thread backed by a dedicated OpenCode session (FIFO queue, streaming, stop) | read, wake-session |
-| `floor` | The Floor: live agent/session mesh + incremental activity feed (read-only OpenCode API) | read |
+| `floor` | The Floor: live agent/session mesh of bare icon lanes (task/project, waiting state, word-driven shuttle, calm "No agents running at this time." empty state) + incremental activity feed (read-only OpenCode API) | read |
 | `decisions` | Your move: answer Waiting-on-owner items; records decision + wakes the Master | read, write-studio, wake-session |
 | `actions` | Radar sweep, sitrep, retry failed CI (registry-managed repos), audit list | read, run-script, github-rerun |
 | `settings` | Core settings: plugins, model/agent, cache TTL, capabilities, health checks, overview, audit | read, settings |
@@ -111,7 +111,7 @@ and killed by process group on timeout/shutdown.
 
 | Method | Path | Response |
 |---|---|---|
-| `GET` | `/api/health` | `{ok, service, version, pin_required}` (open, exposes no data) |
+| `GET` | `/api/health` | `{ok, service, version, pin_required, pid}` (open; tells the installer which process owns the port) |
 | `POST` | `/api/unlock` | `{pin}` → `{ok: true}` + `dash_auth` cookie (404 when gate inactive) |
 | `GET` | `/api/status` | Status payload (cached; `?refresh=1` forces refresh) |
 | `GET` | `/api/releases` | Release-stats snapshot (cached; `?refresh=1` forces rebuild) |
@@ -163,7 +163,7 @@ studiodashboard/
   ledger.py          # ledger.md table parsing
   floor.py           # The Floor collector (OpenCode activity, snapshot + feed)
   identity.py        # dashboard identity map (agent id -> display name/role/icon/colour)
-  release_stats.py   # release stats snapshot (git + gh)
+  release_stats.py   # release stats snapshot (git tags/code + gh + generic README facts)
   cadence.py         # release gap/window math
   classify.py        # PR classification rules
   report.py          # Markdown report renderer + CLI

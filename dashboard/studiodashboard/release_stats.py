@@ -17,7 +17,17 @@ from urllib.parse import unquote
 from . import cadence, classify, github
 from .config import Settings
 
-CODE_EXTENSIONS = (".swift", ".kt", ".kts", ".py", ".sh")
+# Source-code extensions counted for release code stats (docs, data, and lockfiles excluded).
+CODE_EXTENSIONS = (
+    ".py", ".pyi",
+    ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx",
+    ".swift", ".kt", ".kts", ".java", ".scala",
+    ".rs", ".go", ".c", ".h", ".cc", ".cpp", ".hpp", ".cs",
+    ".rb", ".php", ".lua", ".dart", ".ex", ".exs",
+    ".sh", ".bash", ".zsh",
+    ".sql", ".html", ".css", ".scss", ".vue", ".svelte",
+)
+LOCKFILE_NAMES = frozenset({"package-lock.json", "yarn.lock", "pnpm-lock.yaml", "Cargo.lock", "go.sum", "poetry.lock"})
 APP_TAG_RE = re.compile(r"^v(\d+\.\d+\.\d+)$")
 
 
@@ -78,13 +88,18 @@ def git_tags(repo_dir: Path) -> list[dict[str, str]]:
 
 
 def code_stats(repo_dir: Path, rev: str) -> dict[str, Any]:
-    files = [
-        f
-        for f in run_git(repo_dir, ["ls-tree", "-r", "--name-only", rev]).splitlines()
-        if f.endswith(CODE_EXTENSIONS)
-    ]
-    swift_files = sum(1 for f in files if f.endswith(".swift"))
-    kotlin_files = sum(1 for f in files if f.endswith(".kt"))
+    """Count source files, lines, and per-extension files at *rev* (no lockfiles)."""
+    files = []
+    for path in run_git(repo_dir, ["ls-tree", "-r", "--name-only", rev]).splitlines():
+        name = path.rsplit("/", 1)[-1]
+        if name in LOCKFILE_NAMES:
+            continue
+        if path.endswith(CODE_EXTENSIONS):
+            files.append(path)
+    by_extension: dict[str, int] = {}
+    for path in files:
+        ext = "." + path.rsplit(".", 1)[-1].lower()
+        by_extension[ext] = by_extension.get(ext, 0) + 1
     lines = 0
     for path in files:
         blob = subprocess.run(
@@ -98,9 +113,8 @@ def code_stats(repo_dir: Path, rev: str) -> dict[str, Any]:
     return {
         "ref": rev,
         "files": len(files),
-        "swift_files": swift_files,
-        "kotlin_files": kotlin_files,
         "lines": lines,
+        "by_extension": dict(sorted(by_extension.items(), key=lambda kv: (-kv[1], kv[0]))),
     }
 
 
@@ -123,26 +137,8 @@ def diff_shortstat(repo_dir: Path, base: str, head: str) -> dict[str, Any]:
     }
 
 
-def _number_word(token: str) -> int | None:
-    words = {
-        "one": 1,
-        "two": 2,
-        "three": 3,
-        "four": 4,
-        "five": 5,
-        "six": 6,
-        "seven": 7,
-        "eight": 8,
-        "nine": 9,
-        "ten": 10,
-    }
-    token = token.strip().lower()
-    if token.isdigit():
-        return int(token)
-    return words.get(token)
-
-
 def parse_platform_badges(readme: str) -> list[str]:
+    """Parse a shields.io-style ``platforms-a | b-lightgrey`` badge, when present."""
     match = re.search(r"platforms-([^-\]]+)-lightgrey", readme)
     if not match:
         return []
@@ -151,28 +147,33 @@ def parse_platform_badges(readme: str) -> list[str]:
 
 
 def parse_readme(readme: str) -> dict[str, Any]:
-    """Extract the product facts quoted in the README at a given revision."""
-    translations = re.search(r"(\d+)\s+(?:offline\s+)?translations", readme, re.IGNORECASE)
-    verses = re.search(r"([\d.]+)\s*million verses", readme, re.IGNORECASE)
-    cross_refs = re.search(r"([\d,]+)\s+cross-references", readme, re.IGNORECASE)
-    packs = re.search(r"the other (\d+)\s+are one-click packs", readme, re.IGNORECASE)
-    bundled = re.search(r"(\w+)\s+ship with the install", readme, re.IGNORECASE)
-    bundled_n = _number_word(bundled.group(1)) if bundled else None
-    if bundled_n is None:
-        four = re.search(r"\bfour\s+translations\b", readme, re.IGNORECASE)
-        bundled_n = 4 if four else None
+    """Extract generic README facts at a given revision.
 
-    # Feature list from the "What you can do" markdown table.
+    Parsed metrics (all heuristic, never invented):
+
+    * ``intro`` — first plain prose line.
+    * ``platforms`` — shields.io platform badge values, when present.
+    * ``sections`` — all H2 heading titles.
+    * ``features`` — bold-led cells (``**Name** — detail``) from markdown tables
+      under a "What you can do" / "Features" / "Highlights" heading.
+    * ``word_count`` — whitespace-delimited word count.
+    """
+    sections: list[str] = []
+    for line in readme.splitlines():
+        heading = re.match(r"^##\s+(.+?)\s*$", line.strip())
+        if heading:
+            sections.append(heading.group(1))
+
     features: list[dict[str, str]] = []
-    in_section = False
+    in_features = False
     for line in readme.splitlines():
         stripped = line.strip()
-        if re.match(r"^##\s+What you can do", stripped, re.IGNORECASE):
-            in_section = True
+        if re.match(r"^##\s+(what you can do|features?|highlights?)\b", stripped, re.IGNORECASE):
+            in_features = True
             continue
-        if in_section and re.match(r"^##\s+", stripped):
-            break
-        if not in_section or not stripped.startswith("|"):
+        if in_features and re.match(r"^##\s+", stripped):
+            in_features = False
+        if not in_features or not stripped.startswith("|"):
             continue
         cells = [c.strip() for c in stripped.strip("|").split("|")]
         if all(re.fullmatch(r":?-{2,}:?", c or "") for c in cells):
@@ -180,14 +181,13 @@ def parse_readme(readme: str) -> dict[str, Any]:
         for cell in cells:
             if not cell or not cell.startswith("**"):
                 continue
-            bold = re.match(r"\*\*(.+?)\*\*\s*(?:—|-)?\s*(.*)", cell)
+            bold = re.match(r"\*\*(.+?)\*\*\s*(?:[—–:-]+\s*)?(.*)", cell)
             if not bold:
                 continue
             name = bold.group(1).strip()
-            if name.lower() in {"study", "notes", "reading"}:
-                continue
             detail = bold.group(2).strip()
-            features.append({"name": name, "detail": detail})
+            if name and all(f["name"].lower() != name.lower() for f in features):
+                features.append({"name": name, "detail": detail})
 
     intro = None
     for line in readme.splitlines():
@@ -199,13 +199,9 @@ def parse_readme(readme: str) -> dict[str, Any]:
     return {
         "intro": intro,
         "platforms": parse_platform_badges(readme),
-        "translations": int(translations.group(1)) if translations else None,
-        "verses_million": float(verses.group(1)) if verses else None,
-        "verses_label": f"{verses.group(1)}M" if verses else None,
-        "cross_references": int(cross_refs.group(1).replace(",", "")) if cross_refs else None,
-        "bundled_translations": bundled_n,
-        "one_click_packs": int(packs.group(1)) if packs else None,
+        "sections": sections,
         "features": features,
+        "word_count": len(readme.split()),
     }
 
 
@@ -352,7 +348,8 @@ def _empty_snapshot(snapshot: dict[str, Any], *, status: str, error: str | None 
         {
             "status": status,
             "error": error,
-            "releases": {"app": [], "packs": [], "cadence": cadence.compute_cadence([], [])},
+            "releases": {"app": [], "other_tags": [], "cadence": cadence.compute_cadence([], [])},
+            "initial_tag": None,
             "initial_release": {},
             "growth": {"diff_since_initial": None},
             "current": {},
@@ -383,7 +380,7 @@ def build_snapshot(settings: Settings) -> dict[str, Any]:
     snapshot: dict[str, Any] = {
         "generated_at": utc_now(),
         "repo": repo or None,
-        "initial_tag": "v1.0.0",
+        "initial_tag": None,
         "sources": sources,
     }
     if not repo or not release_dir or not Path(release_dir).is_dir():
@@ -396,14 +393,16 @@ def build_snapshot(settings: Settings) -> dict[str, Any]:
 
     # --- git tags -----------------------------------------------------------
     app_tags: list[dict[str, str]] = []
-    pack_tags: list[dict[str, str]] = []
+    other_tags: list[dict[str, str]] = []
     try:
         tags = git_tags(repo_dir)
         for entry in tags:
             if APP_TAG_RE.match(entry["tag"]):
                 app_tags.append(entry)
             else:
-                pack_tags.append(entry)
+                other_tags.append(entry)
+        if app_tags:
+            snapshot["initial_tag"] = app_tags[0]["tag"]
         record("git_tags", True)
     except Exception as exc:  # noqa: BLE001
         record("git_tags", False, str(exc))
@@ -437,7 +436,7 @@ def build_snapshot(settings: Settings) -> dict[str, Any]:
     cadence_data = cadence.compute_cadence(app_tags, raw_prs)
     snapshot["releases"] = {
         "app": [],
-        "packs": pack_tags,
+        "other_tags": other_tags,
         "cadence": cadence_data,
     }
     prs_by_number = {pr.get("number"): pr for pr in raw_prs}
@@ -476,7 +475,7 @@ def build_snapshot(settings: Settings) -> dict[str, Any]:
                 }
             )
 
-    # --- initial release (v1.0.0) ------------------------------------------
+    # --- initial release (earliest app tag) ---------------------------------
     initial: dict[str, Any] = {}
     initial_time = None
     if app_tags:
@@ -528,14 +527,12 @@ def build_snapshot(settings: Settings) -> dict[str, Any]:
         except Exception as exc:  # noqa: BLE001
             record("git_diff", False, str(exc))
     if initial_readme and current_readme:
-        growth["translations"] = {
-            "initial": initial_readme.get("translations"),
-            "current": current_readme.get("translations"),
-            "delta": (
-                (current_readme.get("translations") or 0) - (initial_readme.get("translations") or 0)
-                if initial_readme.get("translations") is not None and current_readme.get("translations") is not None
-                else None
-            ),
+        initial_words = initial_readme.get("word_count")
+        current_words = current_readme.get("word_count")
+        growth["readme_words"] = {
+            "initial": initial_words,
+            "current": current_words,
+            "delta": (current_words - initial_words) if isinstance(initial_words, int) and isinstance(current_words, int) else None,
         }
         growth["platforms"] = {
             "initial": initial_readme.get("platforms", []),

@@ -8,15 +8,16 @@
 # and prints the URL, PIN and first-run OpenCode API-key guidance.
 #
 # Flags:
-#   --dir DIR        install directory (default: ~/studio-alpha)
+#   --dir DIR        install directory (default: ~/studio-alpha; agent/skill/doc paths are rewritten)
 #   --port N         dashboard port (default: 4320)
 #   --no-opencode    do not install OpenCode if it is missing
 #   --foreground     run the dashboard in the foreground (no service/background)
 #   -h, --help       show this help
 #
 # Env:
-#   STUDIO_ALPHA_REPO_URL   override the source (git URL, local path or tarball URL; default:
-#                           https://github.com/helioryn/studio-alpha)
+#   STUDIO_ALPHA_REPO_URL   override the source: git URL (https/ssh/file://repo),
+#                           local directory, local .tar.gz, or http(s) .tar.gz URL
+#                           (default: https://github.com/helioryn/studio-alpha)
 #   STUDIO_MODEL            optional OpenCode model override (provider/model); default: OpenCode default
 #
 # POSIX sh; Linux + macOS. Never uses sudo. Re-running is safe (idempotent).
@@ -41,14 +42,14 @@ Studio (pre-alpha) installer
 
 Usage: install.sh [--dir DIR] [--port N] [--no-opencode] [--foreground] [--help]
 
-  --dir DIR        install directory (default: ~/studio-alpha)
+  --dir DIR        install directory (default: ~/studio-alpha; rewrites ~/studio-alpha paths in docs)
   --port N         dashboard port (default: 4320)
   --no-opencode    do not install OpenCode if it is missing
   --foreground     run the dashboard in the foreground
   -h, --help       show this help
 
 Environment:
-  STUDIO_ALPHA_REPO_URL  override the source repo/path/tarball URL
+  STUDIO_ALPHA_REPO_URL  source override: git URL, local dir, local .tar.gz, or http(s) tarball
   STUDIO_MODEL           optional OpenCode model override (provider/model)
 
 Never uses sudo. Re-running is safe.
@@ -118,11 +119,6 @@ if command -v git >/dev/null 2>&1; then
   ok "git"
 else
   warn "git not found — will download a tarball instead"
-fi
-
-if ! command -v tar >/dev/null 2>&1; then
-  # Some systems ship bsdtar; a tarball extraction needs tar.
-  die "tar is required for the tarball fallback. Install tar (or git) and re-run."
 fi
 
 PYTHON_BIN=""
@@ -196,13 +192,65 @@ say ""
 say "3/6 Installing Studio to ${INSTALL_DIR}"
 mkdir -p "$INSTALL_DIR"
 
-source_kind="git"
+source_kind=""
+TARBALL_URL=""
 case "$REPO_URL" in
-  http://*|https://*|ssh://*|git@*|file://*) source_kind="git" ;;
-  *.tar.gz|*.tgz) source_kind="tarball" ;;
+  http://*|https://*|ssh://*|git@*)
+    source_kind="git" ;;
+  file://*)
+    file_path="${REPO_URL#file://}"
+    case "$file_path" in
+      *.tar.gz|*.tgz)
+        source_kind="tarball_local"
+        TARBALL_URL="$file_path" ;;
+      *) source_kind="git" ;;
+    esac ;;
+  *.tar.gz|*.tgz)
+    if [ -f "$REPO_URL" ]; then
+      source_kind="tarball_local"
+      TARBALL_URL="$REPO_URL"
+    else
+      source_kind="tarball_url"
+      TARBALL_URL="$REPO_URL"
+    fi ;;
   *)
     if [ -d "$REPO_URL" ]; then
       source_kind="local"
+    else
+      die "STUDIO_ALPHA_REPO_URL must be a git URL, a local directory or a .tar.gz (got: ${REPO_URL})"
+    fi ;;
+esac
+
+# Without git, only GitHub repo URLs (or explicit tarballs) can fall back to a tarball.
+if [ "$source_kind" = "git" ] && [ "$HAVE_GIT" -eq 0 ]; then
+  case "$REPO_URL" in
+    file://*|http://*|https://github.com/*)
+      candidate="${REPO_URL}"
+      candidate="${candidate#file://}"
+      candidate="${candidate#https://github.com/}"
+      candidate="${candidate#http://github.com/}"
+      candidate="${candidate%.git}"
+      case "$candidate" in
+        */*)
+          if [ "${REPO_URL#file://}" != "$REPO_URL" ]; then
+            die "git is required for a local git source (${REPO_URL}) — install git or pass a .tar.gz"
+          fi
+          TARBALL_URL="https://github.com/${candidate}/archive/refs/heads/main.tar.gz"
+          source_kind="tarball_url"
+          say "  git not found — downloading ${TARBALL_URL} instead"
+          ;;
+        *)
+          die "git is required for ${REPO_URL} — install git or pass a .tar.gz URL/local path" ;;
+      esac ;;
+    *)
+      die "git is required for ${REPO_URL} — install git or pass a .tar.gz URL/local path" ;;
+  esac
+fi
+
+case "$source_kind" in
+  tarball_local|tarball_url)
+    if ! command -v tar >/dev/null 2>&1; then
+      die "tar is required to extract the tarball source. Install tar (or git) and re-run."
     fi ;;
 esac
 
@@ -219,7 +267,7 @@ if [ "$source_kind" = "local" ]; then
   else
     die "STUDIO_ALPHA_REPO_URL looks like a local path but doesn't contain the Studio package: ${REPO_URL}"
   fi
-elif [ "$source_kind" = "git" ] && [ "$HAVE_GIT" -eq 1 ]; then
+elif [ "$source_kind" = "git" ]; then
   if [ -d "${INSTALL_DIR}/.git" ]; then
     git -C "$INSTALL_DIR" fetch --depth 1 origin >/dev/null 2>&1 || true
     git -C "$INSTALL_DIR" pull --ff-only >/dev/null 2>&1 || warn "could not fast-forward ${INSTALL_DIR}; keeping the existing checkout"
@@ -232,23 +280,25 @@ elif [ "$source_kind" = "git" ] && [ "$HAVE_GIT" -eq 1 ]; then
     ok "cloned ${REPO_URL}"
   fi
 else
-  # Tarball fallback (no git, or an explicit tarball URL).
-  TARBALL_URL="$REPO_URL"
-  case "$REPO_URL" in
-    *.tar.gz|*.tgz) ;;
-    https://github.com/*) TARBALL_URL="https://github.com/${REPO_SLUG}/archive/refs/heads/main.tar.gz" ;;
-    *) die "cannot fetch ${REPO_URL} without git" ;;
-  esac
-  TMP_TAR="$(mktemp "${TMPDIR:-/tmp}/studio-alpha.XXXXXX.tar.gz")"
+  # Tarball source: local .tar.gz or an http(s) URL.
+  TMP_TAR=""
   TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/studio-alpha.XXXXXX")"
-  trap 'rm -f "$TMP_TAR"; rm -rf "$TMP_DIR"' EXIT
-  curl -fsSL "$TARBALL_URL" -o "$TMP_TAR" || die "download failed: ${TARBALL_URL}"
-  tar -xzf "$TMP_TAR" -C "$TMP_DIR" || die "could not extract ${TARBALL_URL}"
-  EXTRACTED="$(find "$TMP_DIR" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+  trap 'rm -rf "$TMP_DIR"; [ -n "${TMP_TAR:-}" ] && rm -f "$TMP_TAR"' EXIT
+  if [ "$source_kind" = "tarball_local" ]; then
+    SRC_TAR="$TARBALL_URL"
+    [ -f "$SRC_TAR" ] || die "tarball not found: ${SRC_TAR}"
+    ok "using local tarball ${SRC_TAR}"
+  else
+    TMP_TAR="${TMP_DIR}/source.tar.gz"
+    curl -fsSL "$TARBALL_URL" -o "$TMP_TAR" || die "download failed: ${TARBALL_URL}"
+    SRC_TAR="$TMP_TAR"
+    ok "downloaded ${TARBALL_URL}"
+  fi
+  tar -xzf "$SRC_TAR" -C "$TMP_DIR" || die "could not extract ${TARBALL_URL}"
+  EXTRACTED="$(find "$TMP_DIR" -mindepth 1 -maxdepth 1 -type d ! -name '.*' | head -n 1)"
   [ -n "$EXTRACTED" ] || die "unexpected tarball layout"
   mkdir -p "$INSTALL_DIR"
   cp -R "${EXTRACTED}/." "${INSTALL_DIR}/"
-  ok "downloaded ${TARBALL_URL}"
 fi
 
 if [ ! -f "${INSTALL_DIR}/dashboard/studiodashboard/__main__.py" ]; then
@@ -257,6 +307,40 @@ fi
 STUDIO_DIR="${INSTALL_DIR}/studio"
 if [ ! -d "$STUDIO_DIR" ]; then
   die "install looks incomplete: ${STUDIO_DIR} not found"
+fi
+
+# Custom --dir: rewrite the default ~/studio-alpha paths in the files that agents read
+# (manifests, skills, docs) so worktrees, scratch and docs stay consistent. The default
+# install (~/studio-alpha) is left byte-for-byte unchanged.
+if [ "$INSTALL_DIR" != "${HOME}/studio-alpha" ]; then
+  "$PYTHON_BIN" - "$INSTALL_DIR" "$INSTALL_DIR" <<'PYEOF'
+import pathlib, sys
+install_dir = sys.argv[1]
+root = pathlib.Path(sys.argv[2])
+rel_paths = [
+    "README.md",
+    "studio/AGENTS.md",
+    "studio/README.md",
+    "studio/.opencode/agents/engineer.md",
+    "studio/.opencode/agents/uiux.md",
+    "studio/.opencode/agents/webmaster.md",
+    "studio/.opencode/agents/chief.md",
+    "studio/.opencode/skills/studio-operations/SKILL.md",
+]
+changed = []
+for rel in rel_paths:
+    path = root / rel
+    if not path.is_file():
+        continue
+    text = path.read_text(encoding="utf-8")
+    updated = text.replace("~/studio-alpha", install_dir)
+    if updated != text:
+        path.write_text(updated, encoding="utf-8")
+        changed.append(rel)
+if changed:
+    print("rewrote ~/studio-alpha -> " + install_dir + " in " + ", ".join(changed))
+PYEOF
+  ok "custom --dir: rewrote ~/studio-alpha paths in agent manifests, skills and docs"
 fi
 
 # --- 4. Config / PIN ----------------------------------------------------------
@@ -368,6 +452,10 @@ if [ "$FOREGROUND" -eq 1 ]; then
   exec "$PYTHON_BIN" -m studiodashboard
 fi
 
+EXPECTED_PID=""
+# Stop any dashboard we started earlier via nohup/pidfile before restarting (systemd or nohup).
+stop_background
+
 if systemd_available; then
   UNIT_DIR="${HOME}/.config/systemd/user"
   mkdir -p "$UNIT_DIR"
@@ -389,6 +477,7 @@ WantedBy=default.target
 EOF
   if systemctl --user daemon-reload >/dev/null 2>&1 && systemctl --user enable "${SERVICE_NAME}.service" >/dev/null 2>&1 && systemctl --user restart "${SERVICE_NAME}.service" >/dev/null 2>&1; then
     ok "started systemd --user service ${SERVICE_NAME}.service"
+    EXPECTED_PID="$(systemctl --user show -p MainPID --value "${SERVICE_NAME}.service" 2>/dev/null || true)"
   else
     warn "systemd --user start failed; falling back to a background process"
     systemd_available() { return 1; }
@@ -396,34 +485,49 @@ EOF
 fi
 
 if ! systemd_available; then
-  stop_background
   LOG_FILE="${DATA_DIR}/dashboard.log"
   mkdir -p "$DATA_DIR"
+  # Refuse to claim a port that another process is already answering on.
+  if curl -fsS "http://127.0.0.1:${PORT}/api/health" >/dev/null 2>&1; then
+    die "port ${PORT} is already in use by another process. Stop it or choose another --port."
+  fi
   (
     cd "${INSTALL_DIR}/dashboard"
     load_env
     nohup "$PYTHON_BIN" -m studiodashboard >> "$LOG_FILE" 2>&1 &
     echo $! > "${CONFIG_DIR}/dashboard.pid"
   )
-  ok "started background process (pid $(cat "${CONFIG_DIR}/dashboard.pid" 2>/dev/null || echo '?')); log: ${LOG_FILE}"
+  EXPECTED_PID="$(cat "${CONFIG_DIR}/dashboard.pid" 2>/dev/null || true)"
+  ok "started background process (pid ${EXPECTED_PID:-?}); log: ${LOG_FILE}"
 fi
 
-# Wait for health.
+# Wait for health and make sure the answer comes from the process we just started.
 health_url="http://127.0.0.1:${PORT}/api/health"
 ready=0
+health_pid=""
 i=0
 while [ "$i" -lt 50 ]; do
-  if curl -fsS "$health_url" >/dev/null 2>&1; then
+  health_body="$(curl -fsS "$health_url" 2>/dev/null || true)"
+  if [ -n "$health_body" ]; then
+    health_pid="$(printf '%s' "$health_body" | sed -n 's/.*"pid":[ ]*\([0-9][0-9]*\).*/\1/p')"
+    if [ -n "$EXPECTED_PID" ] && [ -n "$health_pid" ] && [ "$health_pid" != "$EXPECTED_PID" ]; then
+      warn "port ${PORT} is answering from pid ${health_pid}, but our dashboard pid is ${EXPECTED_PID} — another instance owns the port"
+      break
+    fi
     ready=1
+    break
+  fi
+  if [ -n "$EXPECTED_PID" ] && ! kill -0 "$EXPECTED_PID" 2>/dev/null; then
+    warn "dashboard process ${EXPECTED_PID} exited before becoming healthy (if systemd started it, the pid may differ; check the log/service)"
     break
   fi
   sleep 0.2
   i=$((i + 1))
 done
 if [ "$ready" -eq 1 ]; then
-  ok "dashboard is healthy at ${health_url}"
+  ok "dashboard is healthy at ${health_url}${health_pid:+ (pid ${health_pid})}"
 else
-  warn "dashboard did not answer ${health_url} yet — check the log/service"
+  warn "dashboard did not answer ${health_url} as ours yet — check the log/service (is port ${PORT} used by another process?)"
 fi
 
 # --- 6. Next steps ------------------------------------------------------------
@@ -451,8 +555,8 @@ else
 fi
 say ""
 say "  Choose one of:"
-say "    - OpenCode Go   — your OpenCode Go subscription API key"
-say "    - OpenCode Zen  — your OpenCode (Zen) API key"
+say "    - OpenCode Go — your OpenCode Go subscription API key"
+say "    - OpenCode    — your OpenCode API key (the login menu lists it as \"OpenCode\")"
 say "    - Preferred provider — your provider's own console API key (e.g. Anthropic, OpenAI,"
 say "      Google, or another supported provider; paste the key from that provider's console,"
 say "      or set its env var such as ANTHROPIC_API_KEY / OPENAI_API_KEY and log in with"

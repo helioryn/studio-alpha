@@ -162,26 +162,6 @@
     return { level: level, title: title2, detail: detail2 || "", raw: text };
   }
 
-  // --- release copy helpers ----------------------------------------------
-  // "1.19M verses" when the README label exists, else "1.19 million verses"; never doubled units.
-  function versesText(readme) {
-    if (!readme || typeof readme !== "object") return "";
-    var label = readme.verses_label ? String(readme.verses_label).trim() : "";
-    if (label) return label + " verses";
-    var million = Number(readme.verses_million);
-    if (Number.isFinite(million) && million > 0) return million + " million verses";
-    return "";
-  }
-
-  // Short gold-star label derived from growth.new_translations ("Turkish | Yorumsuz…" -> "Turkish · new").
-  function newTranslationLabel(text) {
-    var s = text === null || text === undefined ? "" : String(text).trim();
-    if (!s) return "New translation";
-    var head = s.split(/[|·—–]/)[0].replace(/\s+/g, " ").trim();
-    if (!head) head = s;
-    return truncate(head, 20) + " · new";
-  }
-
   // --- waiting-on-owner summary -----------------------------------------
   function waitingSummary(items) {
     var list = Array.isArray(items) ? items : [];
@@ -932,7 +912,7 @@
     var a = Number(initialLines);
     var b = Number(currentLines);
     if (!Number.isFinite(a) || !Number.isFinite(b) || a <= 0 || b <= 0) return null;
-    // Two real anchors (v1.0.0 and main) joined by a presentational ridge.
+    // Two real anchors (first release and main) joined by a presentational ridge.
     var x0 = 14, x1 = w - 14;
     var y0 = h - 24, y1 = 20;
     var line = "M " + x0 + " " + y0 +
@@ -944,7 +924,7 @@
       line: line,
       area: area,
       anchors: [
-        { x: x0, y: y0, value: a, label: "v1.0.0" },
+        { x: x0, y: y0, value: a, label: "start" },
         { x: x1, y: y1, value: b, label: "main" },
       ],
     };
@@ -1208,11 +1188,6 @@
       placeholder: "",
       replyTo: m.reply_to || null,
       model: typeof m.model === "string" && m.model ? m.model : null,
-      modelFailovers: Array.isArray(m.model_failovers)
-        ? m.model_failovers.filter(function (f) { return f && typeof f.model === "string"; }).map(function (f) {
-            return { model: f.model, error: typeof f.error === "string" ? f.error : "" };
-          })
-        : [],
     };
     if (view.role === "master") {
       if (status === "running") {
@@ -1523,7 +1498,6 @@
     var id = String(auto.model || "");
     if (auto.free || /-free$/.test(id)) return "Free model";
     if (auto.kind === "default") return "OpenCode default";
-    if (auto.kind === "fallback") return "Fallback";
     return "Model";
   }
 
@@ -1596,8 +1570,6 @@
     fmtGap: fmtGap,
     riskInfo: riskInfo,
     waitingSummary: waitingSummary,
-    versesText: versesText,
-    newTranslationLabel: newTranslationLabel,
     repoShortName: repoShortName,
     prCheckState: prCheckState,
     prCheckText: prCheckText,

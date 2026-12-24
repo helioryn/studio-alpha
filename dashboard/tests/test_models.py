@@ -28,15 +28,6 @@ class ModelParsingTests(unittest.TestCase):
         self.assertIsNone(models.default_model_from_api({"data": None}))
         self.assertIsNone(models.default_model_from_api("nope"))
 
-    def test_failover_classification_and_next(self):
-        self.assertTrue(models.is_failover_error("usage limit reached"))
-        self.assertTrue(models.is_failover_error("nope", "RateLimit"))
-        self.assertFalse(models.is_failover_error("syntax error"))
-        chain = ["a/one", "b/two"]
-        self.assertEqual(models.failover_next("auto", chain, ["a/one"], "quota exceeded"), "b/two")
-        self.assertIsNone(models.failover_next("manual", chain, ["a/one"], "quota exceeded"))
-        self.assertIsNone(models.failover_next("auto", chain, ["a/one"], "syntax error"))
-
 
 class _Services:
     def __init__(self, *, default="example/chat", default_fail=False, models_fail=False):

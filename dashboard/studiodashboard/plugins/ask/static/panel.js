@@ -265,12 +265,11 @@ export function createPanel(ctx) {
 
   function bubbleSignature(view) {
     const sp = view.speaker || {};
-    const failovers = view.modelFailovers || [];
     return [
       view.status, view.text, view.pending ? "1" : "0", view.placeholder, view.error || "",
       view.stopped ? "1" : "0", view.truncated ? "1" : "0", view.timestamp || "",
       sp.name || "", sp.role || "", sp.icon || "",
-      view.model || "", failovers.map((f) => f.model).join(","), failovers.length ? "1" : "0",
+      view.model || "",
     ].join("|");
   }
 
@@ -293,11 +292,6 @@ export function createPanel(ctx) {
       entry.extra.appendChild(ui.h("p", { class: "chat-error", text: "Error: " + (view.error || "the reply failed") }));
     } else if (view.role === "master" && view.status === "stopped") {
       entry.extra.appendChild(ui.h("p", { class: "chat-stopped", text: view.error || "Stopped by owner" }));
-    }
-    const failovers = view.modelFailovers || [];
-    if (view.role === "master" && failovers.length) {
-      const path = failovers.map((f) => f.model).concat(view.model ? [view.model] : []).join(" → ");
-      entry.extra.appendChild(ui.h("p", { class: "chat-model-failover", text: "Auto switched models after a quota/limit error: " + path }));
     }
     if (view.truncated) entry.extra.appendChild(ui.h("p", { class: "chat-stopped", text: "Reply truncated at the 64,000-character reply limit." }));
     entry.time.textContent = clock(view.timestamp);

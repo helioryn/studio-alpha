@@ -76,9 +76,9 @@ export function createPanel(ctx) {
       grid.appendChild(sec);
       return body;
     };
-    el.terrainBody = card("Since v1.0.0", "Code growth", "terrain-title");
+    el.terrainBody = card("Since first release", "Code growth", "terrain-title");
     el.threadsBody = card("What shipped", "PR mix", "threads-title");
-    el.starsBody = card("Since v1.0.0", "Translations", "stars-title");
+    el.starsBody = card("Since first release", "README facts", "stars-title");
     el.bugsBody = card("Bugs", "Fixes & issues", "bugs-title");
     el.content.appendChild(grid);
 
@@ -87,7 +87,7 @@ export function createPanel(ctx) {
     const nerdHead = ui.h("div", { class: "nerd-head" });
     const copy = ui.h("div");
     copy.appendChild(ui.h("h2", { id: "nerd-title", text: "Full tables" }));
-    copy.appendChild(ui.h("p", { class: "nerd-hint", text: "Cadence, every merged PR, issue list, v1.0.0 facts." }));
+    copy.appendChild(ui.h("p", { class: "nerd-hint", text: "Cadence, every merged PR, issue list, first-release facts." }));
     nerdHead.appendChild(copy);
     el.nerdToggle = ui.h("button", { type: "button", class: "toggle", attrs: { "aria-expanded": "false", "aria-controls": "nerd-panel" } });
     const track = ui.h("span", { class: "toggle-track", attrs: { "aria-hidden": "true" } });
@@ -168,7 +168,7 @@ export function createPanel(ctx) {
     if (cadence.count !== undefined) bits.push(cadence.count + " releases");
     if (cadence.first_tag && cadence.latest_tag) bits.push(cadence.first_tag + " → " + cadence.latest_tag);
     if (cadence.span_days !== undefined) bits.push("in " + C.fmtNum(cadence.span_days) + " days");
-    if (sinceFirst.merged_pr_count !== undefined) bits.push(C.fmtNum(sinceFirst.merged_pr_count) + " PRs merged since " + (nextStats.initial_tag || "v1.0.0"));
+    if (sinceFirst.merged_pr_count !== undefined) bits.push(C.fmtNum(sinceFirst.merged_pr_count) + " PRs merged since " + (nextStats.initial_tag || "first release"));
     if (sinceLatest.count !== undefined) bits.push(C.fmtNum(sinceLatest.count) + " since " + (sinceLatest.latest_tag || "latest"));
     el.summary.textContent = bits.join(" · ");
 
@@ -292,9 +292,7 @@ export function createPanel(ctx) {
       const readme = initial.readme || {};
       const facts = [];
       if (readme.platforms && readme.platforms.length) facts.push(["Platforms", readme.platforms.join(", ")]);
-      if (readme.translations !== null && readme.translations !== undefined) facts.push(["Translations", C.fmtNum(readme.translations) + " total · " + C.fmtNum(readme.bundled_translations) + " bundled + " + C.fmtNum(readme.one_click_packs) + " one-click packs"]);
-      const verses = C.versesText(readme);
-      if (verses) facts.push(["Verses", verses + (readme.cross_references ? " · " + C.fmtNum(readme.cross_references) + " cross-references" : "")]);
+      if (readme.word_count !== null && readme.word_count !== undefined) facts.push(["README", C.fmtNum(readme.word_count) + " words · " + (Array.isArray(readme.sections) ? readme.sections.length : 0) + " sections"]);
       if (facts.length) el.detail.appendChild(ui.kvList(facts));
       if (Array.isArray(readme.features) && readme.features.length) {
         const fl = ui.h("ul", { class: "nerd-list" });
@@ -311,7 +309,7 @@ export function createPanel(ctx) {
       el.detail.appendChild(ui.h("p", { class: "rd-note", text: wp.prs.length + " PR" + (wp.prs.length === 1 ? "" : "s") + " bucketed into this release:" }));
       el.detail.appendChild(renderPrList(wp.prs, false));
     } else if (wp.isFirst) {
-      el.detail.appendChild(ui.h("p", { class: "rd-note", text: "PRs aren't bucketed for the first release; the v1.0.0 facts above come from the README at the tag." }));
+      el.detail.appendChild(ui.h("p", { class: "rd-note", text: "PRs aren't bucketed for the first release; the facts above come from the README at the tag." }));
     } else if (wp.prNumbers && wp.prNumbers.length) {
       el.detail.appendChild(ui.h("p", { class: "rd-note", text: "PR titles for this window aren't in the snapshot (" + wp.prNumbers.length + " PRs listed)." }));
     } else {
@@ -360,12 +358,13 @@ export function createPanel(ctx) {
     const growth = nextStats.growth || {};
     const initCode = growth.initial_code || {};
     const curCode = growth.current_code || {};
+    const firstLabel = nextStats.initial_tag || "first release";
     if (!initCode.lines || !curCode.lines) {
       body.appendChild(ui.notice("Code growth unavailable in this snapshot."));
       return;
     }
     const shape = C.terrainShape(initCode.lines, curCode.lines, 320, 96);
-    const chart = ui.svgEl("svg", { class: "terrain-svg", viewBox: "0 0 320 96", role: "img", "aria-label": "Code grew from " + C.fmtNum(initCode.lines) + " lines at v1.0.0 to " + C.fmtNum(curCode.lines) + " lines on main" });
+    const chart = ui.svgEl("svg", { class: "terrain-svg", viewBox: "0 0 320 96", role: "img", "aria-label": "Code grew from " + C.fmtNum(initCode.lines) + " lines at " + firstLabel + " to " + C.fmtNum(curCode.lines) + " lines on main" });
     chart.appendChild(ui.svgEl("line", { class: "terrain-base", x1: 14, y1: 90, x2: 306, y2: 90 }));
     chart.appendChild(ui.svgEl("path", { class: "terrain-area", d: shape.area }));
     chart.appendChild(ui.svgEl("path", { class: "terrain-line", d: shape.line }));
@@ -378,14 +377,15 @@ export function createPanel(ctx) {
     body.appendChild(chart);
     const figures = ui.h("div", { class: "terrain-figures" });
     figures.appendChild(ui.h("span", { class: "terrain-big", text: C.fmtNum(initCode.lines) + " → " + C.fmtNum(curCode.lines) + " lines" }));
-    if (growth.lines_multiple) figures.appendChild(ui.chip(growth.lines_multiple + "× since v1.0.0", "amber"));
+    if (growth.lines_multiple) figures.appendChild(ui.chip(growth.lines_multiple + "× since " + firstLabel, "amber"));
     body.appendChild(figures);
     const diff = growth.diff_since_initial;
     const subBits = [];
     if (diff) subBits.push("+" + C.fmtNum(diff.insertions) + " / −" + C.fmtNum(diff.deletions) + " across " + C.fmtNum(diff.files_changed) + " files");
-    subBits.push(C.fmtNum(curCode.files) + " files now (" + curCode.swift_files + " Swift, " + curCode.kotlin_files + " Kotlin)");
+    const exts = curCode.by_extension && typeof curCode.by_extension === "object" ? Object.keys(curCode.by_extension).slice(0, 3).map((ext) => ext + " " + curCode.by_extension[ext]) : [];
+    subBits.push(C.fmtNum(curCode.files) + " code files now" + (exts.length ? " (" + exts.join(", ") + ")" : ""));
     body.appendChild(ui.h("p", { class: "terrain-sub", text: subBits.join(" · ") }));
-    body.appendChild(ui.h("p", { class: "terrain-sub", text: "Two anchors in this snapshot: v1.0.0 (tag) and main." }));
+    body.appendChild(ui.h("p", { class: "terrain-sub", text: "Two anchors in this snapshot: " + firstLabel + " (tag) and main." }));
   }
 
   function renderThreads(nextStats) {
@@ -395,7 +395,7 @@ export function createPanel(ctx) {
     const mode = threadsMode === "latest" ? "latest" : "first";
     const source = mode === "latest" ? latest : first;
     const seg = ui.h("div", { class: "seg", attrs: { role: "group", "aria-label": "PR window" } });
-    [["first", "Since v1.0.0 (" + C.fmtNum(first.merged_pr_count) + ")"], ["latest", "Since " + (latest.latest_tag || "latest") + " (" + C.fmtNum(latest.count) + ")"]].forEach(([key, label]) => {
+    [["first", "Since " + (nextStats.initial_tag || "first release") + " (" + C.fmtNum(first.merged_pr_count) + ")"], ["latest", "Since " + (latest.latest_tag || "latest") + " (" + C.fmtNum(latest.count) + ")"]].forEach(([key, label]) => {
       const btn = ui.h("button", { type: "button", text: label, attrs: { "aria-pressed": mode === key ? "true" : "false" } });
       btn.addEventListener("click", () => { threadsMode = key; renderThreads(stats); });
       seg.appendChild(btn);
@@ -436,44 +436,40 @@ export function createPanel(ctx) {
 
   function renderStars(nextStats) {
     const body = ui.clear(el.starsBody);
-    const tr = (nextStats.growth && nextStats.growth.translations) || null;
-    if (!tr || tr.initial === null || tr.initial === undefined || tr.current === null || tr.current === undefined) {
-      body.appendChild(ui.notice("Translation growth unavailable in this snapshot."));
+    const growth = nextStats.growth || {};
+    const words = growth.readme_words || null;
+    const readme = (nextStats.current && nextStats.current.readme) || {};
+    const features = Array.isArray(readme.features) ? readme.features : [];
+    const sections = Array.isArray(readme.sections) ? readme.sections : [];
+    const firstLabel = nextStats.initial_tag || "the first release";
+    const hasWords = words && words.initial !== null && words.initial !== undefined && words.current !== null && words.current !== undefined;
+    const subBits = [];
+    if (readme.word_count !== null && readme.word_count !== undefined) subBits.push(C.fmtNum(readme.word_count) + " words now");
+    if (sections.length) subBits.push(sections.length + " " + C.plural(sections.length, "section"));
+    if (features.length) subBits.push(features.length + " " + C.plural(features.length, "feature"));
+    if (Array.isArray(readme.platforms) && readme.platforms.length) subBits.push("Platforms: " + readme.platforms.join(", "));
+    if (!hasWords && !subBits.length && !features.length) {
+      body.appendChild(ui.notice("README facts unavailable in this snapshot."));
       return;
     }
-    const delta = tr.delta !== null && tr.delta !== undefined ? Number(tr.delta) : Math.max(0, Number(tr.current) - Number(tr.initial));
-    const points = C.constellationPoints(tr.current, delta);
-    const chart = ui.svgEl("svg", {
-      class: "stars-svg", viewBox: "0 0 320 140", role: "img",
-      "aria-label": "Translations: " + tr.initial + " → " + tr.current + "; " + delta + " new highlighted in gold",
-    });
-    points.forEach((p) => chart.appendChild(ui.svgEl("circle", { class: "star" + (p.gold ? " star-gold" : ""), cx: p.x, cy: p.y, r: p.r })));
-    const goldPoint = points.filter((p) => p.gold)[0];
-    if (goldPoint) {
-      const anchorEnd = goldPoint.x > 160;
-      const label = ui.svgEl("text", {
-        class: "star-label",
-        x: anchorEnd ? goldPoint.x - 8 : goldPoint.x + 8,
-        y: Math.max(12, Math.min(132, goldPoint.y + 3)),
-        "text-anchor": anchorEnd ? "end" : "start",
-      });
-      label.textContent = C.newTranslationLabel(nextStats.growth && nextStats.growth.new_translations);
-      chart.appendChild(label);
+    if (hasWords) {
+      const delta = words.delta !== null && words.delta !== undefined ? Number(words.delta) : Number(words.current) - Number(words.initial);
+      const figures = ui.h("div", { class: "stars-figures" });
+      figures.appendChild(ui.h("span", { class: "stars-big", text: C.fmtNum(words.initial) + " → " + C.fmtNum(words.current) + " words" }));
+      figures.appendChild(ui.chip((delta >= 0 ? "+" : "") + delta + " words since " + firstLabel, "amber"));
+      body.appendChild(figures);
     }
-    body.appendChild(chart);
-    const figures = ui.h("div", { class: "stars-figures" });
-    figures.appendChild(ui.h("span", { class: "stars-big", text: tr.initial + " → " + tr.current }));
-    figures.appendChild(ui.chip("+" + delta + " new" + (delta === 1 ? " translation" : " translations"), "amber"));
-    body.appendChild(figures);
-    const newText = nextStats.growth && nextStats.growth.new_translations;
-    body.appendChild(ui.h("p", { class: "stars-new", text: newText || "New translation recorded in the README since v1.0.0." }));
-    const readme = (nextStats.current && nextStats.current.readme) || {};
-    const subBits = [];
-    if (readme.bundled_translations !== null && readme.bundled_translations !== undefined) subBits.push(readme.bundled_translations + " bundled + " + readme.one_click_packs + " one-click packs");
-    const versesNow = C.versesText(readme);
-    if (versesNow) subBits.push(versesNow);
-    if (readme.cross_references) subBits.push(C.fmtNum(readme.cross_references) + " cross-references");
     if (subBits.length) body.appendChild(ui.h("p", { class: "stars-sub", text: subBits.join(" · ") }));
+    if (features.length) {
+      const ul = ui.h("ul", { class: "nerd-list" });
+      features.slice(0, 6).forEach((feat) => {
+        const li = ui.h("li");
+        li.appendChild(ui.h("strong", { text: feat.name }));
+        if (feat.detail) li.appendChild(document.createTextNode(" — " + feat.detail));
+        ul.appendChild(li);
+      });
+      body.appendChild(ul);
+    }
   }
 
   function renderBugs(nextStats) {
@@ -529,7 +525,7 @@ export function createPanel(ctx) {
     }
     const releases = (nextStats.releases && nextStats.releases.app) || [];
     const cadence = (nextStats.releases && nextStats.releases.cadence) || {};
-    const packs = (nextStats.releases && nextStats.releases.packs) || [];
+    const otherTags = (nextStats.releases && nextStats.releases.other_tags) || [];
 
     const b1 = ui.h("section", { class: "nerd-block" });
     b1.appendChild(ui.h("h3", { text: "Releases & cadence" }));
@@ -537,7 +533,7 @@ export function createPanel(ctx) {
       ["App releases", (cadence.first_tag || "?") + " → " + (cadence.latest_tag || "?") + " · " + C.fmtNum(cadence.count) + " releases in " + C.fmtNum(cadence.span_days) + " days"],
       ["Releases per week", C.fmtNum(cadence.releases_per_week)],
       ["Gaps", "median " + C.fmtNum(cadence.median_gap_hours) + " h · mean " + C.fmtNum(cadence.mean_gap_hours) + " h · min " + C.fmtNum(cadence.min_gap_hours) + " h · max " + C.fmtNum(cadence.max_gap_hours) + " h"],
-      ["Other tags (separate)", packs.length ? packs.map((p) => p.tag + " (" + C.fmtDate(p.time) + ")").join(", ") : "none"],
+      ["Other tags (separate)", otherTags.length ? otherTags.map((p) => p.tag + " (" + C.fmtDate(p.time) + ")").join(", ") : "none"],
     ]));
     if (releases.length) {
       const gaps = {};
@@ -568,17 +564,18 @@ export function createPanel(ctx) {
     const initReadme = initial.readme || {};
     const initCode = initial.code || {};
     const b2 = ui.h("section", { class: "nerd-block" });
-    b2.appendChild(ui.h("h3", { text: "Initial release (v1.0.0)" }));
+    const firstLabel = nextStats.initial_tag || "first release";
+    b2.appendChild(ui.h("h3", { text: "Initial release (" + firstLabel + ")" }));
     if (!Object.keys(initReadme).length) {
-      b2.appendChild(ui.notice("v1.0.0 README unavailable in this snapshot."));
+      b2.appendChild(ui.notice(firstLabel + " README unavailable in this snapshot."));
     } else {
+      const extBits = initCode.by_extension && typeof initCode.by_extension === "object" ? Object.keys(initCode.by_extension).map((ext) => ext + " " + initCode.by_extension[ext]).join(", ") : "";
       b2.appendChild(ui.kvList([
         ["Released", C.fmtTime(initial.time)],
         ["Platforms", (initReadme.platforms || []).join(", ") || "unavailable"],
-        ["Translations", C.fmtNum(initReadme.translations) + " total · " + C.fmtNum(initReadme.bundled_translations) + " bundled + " + C.fmtNum(initReadme.one_click_packs) + " one-click packs"],
-        ["Verses", C.versesText(initReadme) || "unavailable"],
-        ["Cross-references", C.fmtNum(initReadme.cross_references)],
-        ["Code at tag", initCode.lines ? C.fmtNum(initCode.lines) + " lines · " + initCode.files + " files (" + initCode.swift_files + " Swift, " + initCode.kotlin_files + " Kotlin)" : "unavailable"],
+        ["README words", C.fmtNum(initReadme.word_count)],
+        ["Sections", String((initReadme.sections || []).length)],
+        ["Code at tag", initCode.lines ? C.fmtNum(initCode.lines) + " lines · " + initCode.files + " files" + (extBits ? " (" + extBits + ")" : "") : "unavailable"],
       ]));
       if (initReadme.features && initReadme.features.length) {
         const ul = ui.h("ul", { class: "nerd-list" });
@@ -620,7 +617,7 @@ export function createPanel(ctx) {
 
     const sinceFirst = nextStats.since_first_release || {};
     const b3 = ui.h("section", { class: "nerd-block" });
-    b3.appendChild(ui.h("h3", { text: "All merged PRs since " + (nextStats.initial_tag || "v1.0.0") + " (" + (sinceFirst.prs || []).length + ")" }));
+    b3.appendChild(ui.h("h3", { text: "All merged PRs since " + (nextStats.initial_tag || "first release") + " (" + (sinceFirst.prs || []).length + ")" }));
     b3.appendChild(prTable(sinceFirst.prs || [], "All merged PRs since first release"));
     panel.appendChild(b3);
 

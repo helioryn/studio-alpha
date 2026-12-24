@@ -129,7 +129,6 @@
   line-height: 1.45;
 }
 .chat-stopped { margin: 8px 0 0; color: var(--muted); font-size: var(--fs-xs); }
-.chat-model-failover { margin: 8px 0 0; color: var(--amber-bright); font-size: var(--fs-xs); overflow-wrap: anywhere; }
 .chat-model {
   font-family: var(--font-mono);
   font-size: var(--fs-2xs);
