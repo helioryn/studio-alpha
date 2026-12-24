@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 STATIC = ROOT / "studiodashboard" / "static"
 PLUGINS = ROOT / "studiodashboard" / "plugins"
-PLUGIN_IDS = ["status", "activity", "releases", "ask", "decisions", "actions", "settings", "floor", "usage"]
+PLUGIN_IDS = ["status", "activity", "releases", "ask", "decisions", "actions", "settings", "floor", "usage", "monitor"]
 
 
 def _read(name: str) -> str:
@@ -153,6 +153,7 @@ class StaticCspAudit(unittest.TestCase):
         self.assertIn("/api/plugins/floor/feed", _all_js()["floor/panel.js"])
         self.assertIn("/api/plugins/floor", _all_js()["floor/panel.js"])
         self.assertIn("/api/plugins/usage?window=", _all_js()["usage/panel.js"])
+        self.assertIn("/api/plugins/monitor", _all_js()["monitor/panel.js"])
 
     def test_plugins_nav_primary_policy_and_manifest_driven(self):
         core = _read("core.js")
@@ -478,6 +479,27 @@ class DesignSystemChecks(unittest.TestCase):
             ("#ffab9e", "#201312", "usage error banner text"),
             ("#b7ac99", "#0f1215", "usage empty note on ink-850"),
             ("#9a8f7d", "#0f1215", "usage foot text on ink-850"),
+            # Monitor: cards on ink-850, overview tiles on ink-800, chips, banners, sparklines
+            ("#f3ecdf", "#0f1215", "monitor card title on ink-850"),
+            ("#d6cbb9", "#0f1215", "monitor secondary/mono on ink-850"),
+            ("#b7ac99", "#0f1215", "monitor muted on ink-850"),
+            ("#9a8f7d", "#0f1215", "monitor dim on ink-850"),
+            ("#f3ecdf", "#13171b", "monitor overview tile title on ink-800"),
+            ("#d6cbb9", "#13171b", "monitor overview tile label on ink-800"),
+            ("#b7ac99", "#13171b", "monitor overview tile summary on ink-800"),
+            ("#9a8f7d", "#13171b", "monitor card aside on ink-800"),
+            ("#d6cbb9", "#1e242a", "monitor neutral chip text"),
+            ("#a6ebc6", "#10261c", "monitor good chip text"),
+            ("#ffd488", "#2a1f0d", "monitor warn chip text"),
+            ("#ffb1a6", "#2c1715", "monitor bad chip text"),
+            ("#ffd07a", "#0f1215", "monitor warn note text on ink-850"),
+            ("#ffab9e", "#0f1215", "monitor bad note text on ink-850"),
+            ("#ffd07a", "#13171b", "monitor tile warning chip on ink-800"),
+            ("#ffab9e", "#13171b", "monitor tile issue chip on ink-800"),
+            ("#ffd488", "#1e180d", "monitor warn banner text"),
+            ("#ffab9e", "#201312", "monitor error banner text"),
+            ("#ffd07a", "#0b0d0f", "monitor sparkline on ink-900"),
+            ("#f3ecdf", "#0b0d0f", "monitor spark latest value on ink-900"),
         ]
         for fg, bg, label in pairs:
             with self.subTest(pair=label):
@@ -502,6 +524,9 @@ class DesignSystemChecks(unittest.TestCase):
         usage_js = (ROOT / "tests" / "js" / "usage.test.mjs").read_text(encoding="utf-8")
         self.assertIn("new Function(", usage_js)
         self.assertNotIn("createRequire", usage_js)
+        monitor_js = (ROOT / "tests" / "js" / "monitor.test.mjs").read_text(encoding="utf-8")
+        self.assertIn("new Function(", monitor_js)
+        self.assertNotIn("createRequire", monitor_js)
 
     def test_the_floor_panel_contract_and_states(self):
         floor = _all_js()["floor/panel.js"]
@@ -856,6 +881,83 @@ class DesignSystemChecks(unittest.TestCase):
         self.assertNotIn("http/", favicon.replace("http://www.w3.org/2000/svg", ""))
 
 
+class MonitorPanelTests(unittest.TestCase):
+    def _monitor(self):
+        manifest = json.loads((PLUGINS / "monitor" / "plugin.json").read_text(encoding="utf-8"))
+        panel = _all_js()["monitor/panel.js"]
+        model = _all_js()["monitor/monitor-model.js"]
+        css = _all_css()["monitor/panel.css"]
+        styles = _read("styles.css")
+        return manifest, panel, model, css, styles
+
+    def test_monitor_manifest_and_contract(self):
+        manifest, panel, model, css, styles = self._monitor()
+        self.assertEqual(manifest["id"], "monitor")
+        self.assertEqual(manifest["name"], "Monitor")
+        self.assertEqual(manifest["nav"], {"label": "Monitor", "order": 27, "icon": "shield-check"})
+        self.assertEqual(manifest["panes"], [{"id": "monitor", "title": "Monitor", "kind": "floor", "order": 27}])
+        self.assertEqual(manifest["capabilities"], ["read"])
+        self.assertFalse(manifest["core"])
+        self.assertEqual(manifest["version"], "1.0.0")
+        self.assertLessEqual(len(manifest["description"]), 300)
+        # Panel imports stylesheet + pure model and talks only to its own read-only route.
+        self.assertIn('ensureStyle("/plugins/monitor/panel.css")', panel)
+        self.assertIn('import "/plugins/monitor/monitor-model.js"', panel)
+        self.assertIn("ui.api.get", panel)
+        self.assertIn("/api/plugins/monitor", panel)
+        self.assertNotIn("fetch(", panel)
+        self.assertNotIn("XMLHttpRequest", panel)
+        self.assertIn("export function createPanel", panel)
+        for hook in ("mount(", "onShow()", "onHide()", "onRefresh()", "unmount()"):
+            self.assertIn(hook, panel)
+        # Polling: hidden pauses/resumes on visibilitychange; reduced motion + readable states.
+        for needle in (
+            "POLL_MS", "document.hidden", "visibilitychange", "window.setTimeout", "ctx.announce",
+            "ctx.setAsOf", "role: \"img\"", "aria-label", "vector-effect", "ui.svgEl", "ui.errorState",
+            "ui.skeleton", "Loading monitor…", "Showing the last known snapshot", "Monitor data unavailable",
+            "Could not refresh the monitor.", "Try again", "Collecting history…",
+        ):
+            self.assertIn(needle, panel)
+        # Pure model is DOM/timer/network free and UMD (module.exports + root.DashboardMonitor).
+        for banned in ("document.", "querySelector", "fetch(", "XMLHttpRequest", "innerHTML", "setTimeout", "setInterval"):
+            self.assertNotIn(banned, model)
+        self.assertIn("root.DashboardMonitor = api", model)
+        self.assertIn("module.exports = api", model)
+        for needle in ("stateMeta", "overallMeta", "fmtBytes", "fmtPercent", "fmtDuration", "fmtClock", "sparkGeometry", "sparkAria", "historyValues", "statusList", "overallState"):
+            self.assertIn(needle, model)
+        # CSS budget + phone/desktop layout, card-collapsing tables, reduced motion, AA token usage.
+        self.assertLessEqual(len(css.encode("utf-8")), 14 * 1024)
+        self.assertLessEqual(len(panel.encode("utf-8")), 40 * 1024)
+        for needle in (
+            ".mon-panel {", ".mon-overview {", ".mon-card {", ".mon-chip", ".mon-status-chip",
+            ".mon-table-wrap", ".mon-table td::before", ".mon-sparks {", ".mon-spark-line",
+            ".mon-meter-track", ".mon-notes {", ".mon-kpi-value", ".mon-check-link",
+            "@media (max-width: 600px)", "@media (max-width: 980px)", "@media (pointer: coarse)",
+            "@media (prefers-reduced-motion: reduce)", "animation: none !important",
+            "transition: none !important", "min-height: var(--touch)",
+        ):
+            self.assertIn(needle, css)
+        # Never colour-only: glyph + label chips for every state, table labels on phone.
+        for glyph in ("✓", "!", "✕", "○"):
+            self.assertIn(glyph, model)
+
+    def test_monitor_name_is_brand_neutral(self):
+        manifest, panel, model, css, styles = self._monitor()
+        visible = [manifest["name"], manifest["description"], manifest["nav"]["label"]]
+        visible += [pane["title"] for pane in manifest["panes"]]
+        blob = "\n".join(visible)
+        # UI copy never hardcodes the old brand names (manifest `kind` is an API identifier).
+        self.assertIsNone(re.search(r"(?i)\b(studio|floor|ember)\b", blob), "manifest UI copy must be brand-neutral")
+        self.assertIsNone(re.search(r"\b(Studio|Floor|Ember)\b", panel), "panel copy must be brand-neutral")
+        self.assertIsNone(re.search(r"\b(Studio|Ember)\b", model), "model must be brand-neutral")
+        # The service unit identifier is data, not copy; everything else stays generic.
+        panel_copy = panel.replace("studio-alpha.service", "")
+        self.assertNotRegex(panel_copy, r"(?i)\b(studio|ember|floor)\b")
+        # Generic naming is present instead.
+        for generic in ("Services", "Agents & sessions", "Records", "Live surfaces", "the dashboard"):
+            self.assertIn(generic, panel)
+
+
 class CoreJsTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "node not installed")
     def test_core_helpers_via_node_test(self):
@@ -864,6 +966,7 @@ class CoreJsTests(unittest.TestCase):
             ROOT / "tests" / "js" / "floor.test.mjs",
             ROOT / "tests" / "js" / "floor-tasks.test.mjs",
             ROOT / "tests" / "js" / "usage.test.mjs",
+            ROOT / "tests" / "js" / "monitor.test.mjs",
         ]
         for test_file in test_files:
             self.assertTrue(test_file.is_file())

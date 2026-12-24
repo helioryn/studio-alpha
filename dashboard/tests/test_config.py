@@ -18,6 +18,9 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(settings.snapshot_path, settings.data_dir / "release-stats.json")
         self.assertEqual(settings.status_last_path, settings.data_dir / "status-last.json")
         self.assertEqual(settings.floor_last_path, settings.data_dir / "floor-last.json")
+        self.assertEqual(settings.monitor_last_path, settings.data_dir / "monitor-last.json")
+        self.assertEqual(settings.site_url, "")
+        self.assertEqual(settings.appcast_url, "")
         self.assertTrue(settings.loopback_only)
         self.assertFalse(settings.pin_required)
         self.assertEqual(settings.startup_messages(), [])
@@ -32,6 +35,8 @@ class SettingsTests(unittest.TestCase):
                 "DASH_DATA_DIR": "/srv/data",
                 "STUDIO_RELEASE_REPO": "example/demo",
                 "STUDIO_RELEASE_DIR": "/srv/demo",
+                "STUDIO_SITE_URL": "https://example.com/",
+                "STUDIO_APPCAST_URL": "https://example.com/appcast.xml",
                 "DASH_CACHE_TTL": "30",
             }
         )
@@ -42,6 +47,8 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(settings.data_dir, Path("/srv/data"))
         self.assertEqual(settings.release_repo, "example/demo")
         self.assertEqual(settings.release_dir, Path("/srv/demo"))
+        self.assertEqual(settings.site_url, "https://example.com/")
+        self.assertEqual(settings.appcast_url, "https://example.com/appcast.xml")
         self.assertEqual(settings.cache_ttl, 30)
         self.assertTrue(settings.pin_required)
         messages = settings.startup_messages()

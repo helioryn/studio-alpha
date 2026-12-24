@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "id": "monitor",
+  "name": "Monitor",
+  "description": "Local health monitor: services, server load and disks, agents and sessions, record hygiene and live surfaces — read-only, with honest unavailable states.",
+  "version": "1.0.0",
+  "core": false,
+  "nav": {"label": "Monitor", "order": 27, "icon": "shield-check"},
+  "panes": [
+    {"id": "monitor", "title": "Monitor", "kind": "floor", "order": 27}
+  ],
+  "capabilities": ["read"],
+  "settings_schema": []
+}

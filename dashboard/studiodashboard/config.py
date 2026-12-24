@@ -87,6 +87,7 @@ class Settings:
     release_repo: str = ""
     release_dir: Path | None = None
     # Optional status signals (unset = not configured).
+    site_url: str = ""
     appcast_url: str = ""
     deploy_repo: str = ""
     deploy_workflow: str = ""
@@ -163,6 +164,7 @@ class Settings:
             quiet=quiet,
             release_repo=_env_text(source, "STUDIO_RELEASE_REPO", "", max_length=200),
             release_dir=release_dir,
+            site_url=_env_text(source, "STUDIO_SITE_URL", "", max_length=500),
             appcast_url=_env_text(source, "STUDIO_APPCAST_URL", "", max_length=500),
             deploy_repo=_env_text(source, "STUDIO_DEPLOY_REPO", "", max_length=200),
             deploy_workflow=_env_text(source, "STUDIO_DEPLOY_WORKFLOW", "", max_length=200),
@@ -213,6 +215,10 @@ class Settings:
     @property
     def usage_last_path(self) -> Path:
         return self.data_dir / "usage-last.json"
+
+    @property
+    def monitor_last_path(self) -> Path:
+        return self.data_dir / "monitor-last.json"
 
     @property
     def optimizations_path(self) -> Path:
