@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "id": "ask",
+  "name": "Ask the Master",
+  "description": "Real chat thread with the Studio Master, backed by a dedicated OpenCode session. Messages queue FIFO and replies stream into the thread.",
+  "version": "1.0.0",
+  "core": false,
+  "nav": {
+    "label": "Ask",
+    "order": 50,
+    "icon": "channels"
+  },
+  "panes": [
+    {
+      "id": "ask",
+      "title": "Ask the Master",
+      "kind": "chat",
+      "order": 50
+    }
+  ],
+  "capabilities": [
+    "read",
+    "wake-session"
+  ],
+  "settings_schema": []
+}

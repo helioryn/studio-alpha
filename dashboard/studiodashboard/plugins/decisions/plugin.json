@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "id": "decisions",
+  "name": "Your move",
+  "description": "Answer Waiting-on-owner items: approve, deny, reply with a note, or snooze for later. Records the decision to Studio work files and wakes the Studio Master.",
+  "version": "1.0.0",
+  "core": false,
+  "nav": {"label": "Your move", "order": 10, "icon": "gavel"},
+  "panes": [
+    {"id": "decisions", "title": "Your move", "kind": "cards", "order": 10}
+  ],
+  "capabilities": ["read", "write-studio", "wake-session"],
+  "settings_schema": []
+}

@@ -5,11 +5,23 @@ data/
 *.log
 *.pid
 
+# studio runtime state / scratch
+.worktrees/
+studio/work/.tmp/
+studio/work/radar-state.json
+studio/work/notifications.log
+studio/work/logs/
+studio/work/inbox/
+studio/work/board.jsonl
+studio/work/chief/
+studio/config/notifications.json
+
 # python
 __pycache__/
 *.pyc
 .venv/
 *.egg-info/
+.pytest_cache/
 
 # scratch
 tmp/

@@ -1,0 +1,53 @@
+{
+  "schema": 1,
+  "id": "settings",
+  "name": "Settings & access",
+  "description": "Core settings plugin (the Gusset panel): plugin enable/disable, Ask model/agent, cache TTL, capability overview, health checks, audit trail and safe host/config info. Never exposes secrets.",
+  "version": "1.0.0",
+  "core": true,
+  "nav": {
+    "label": "Settings",
+    "order": 90,
+    "icon": "settings"
+  },
+  "panes": [
+    {
+      "id": "settings",
+      "title": "Settings & access",
+      "kind": "settings",
+      "order": 90
+    }
+  ],
+  "capabilities": [
+    "read",
+    "settings"
+  ],
+  "settings_schema": [
+    {
+      "key": "plugins",
+      "type": "object<bool>",
+      "label": "Plugins",
+      "description": "Enable or disable built-in plugins. Core plugins cannot be disabled."
+    },
+    {
+      "key": "ask_model",
+      "type": "string|null",
+      "label": "Ask model",
+      "description": "\"auto\" (default: OpenCode's configured default model) or an explicit OpenCode model (provider/model[#variant]) for Ask the Master and decision wakes."
+    },
+    {
+      "key": "studio_agent",
+      "type": "string|null",
+      "label": "Studio agent",
+      "description": "OpenCode agent for the dedicated Studio Dashboard sessions."
+    },
+    {
+      "key": "cache_ttl",
+      "type": "integer|null",
+      "min": 5,
+      "max": 3600,
+      "label": "Cache TTL (seconds)",
+      "description": "Cache lifetime for the status and release stats panels."
+    }
+  ]
+}

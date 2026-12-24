@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "id": "releases",
+  "name": "Releases",
+  "description": "Release stats report for a configured repository and checkout: releases and cadence, what shipped, bugs and issues, growth, and the rendered Markdown report.",
+  "version": "1.0.0",
+  "core": false,
+  "nav": {
+    "label": "Releases",
+    "order": 40,
+    "icon": "tag"
+  },
+  "panes": [
+    {
+      "id": "releases",
+      "title": "Releases",
+      "kind": "releases",
+      "order": 40
+    }
+  ],
+  "capabilities": [
+    "read"
+  ],
+  "settings_schema": []
+}

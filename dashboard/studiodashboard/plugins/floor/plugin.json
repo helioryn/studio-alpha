@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "id": "floor",
+  "name": "The Floor",
+  "description": "Live agents and sessions on the Studio floor: identity names, states, projects and current activity from the read-only OpenCode API, with an incremental update feed.",
+  "version": "1.0.0",
+  "core": false,
+  "nav": {"label": "Floor", "order": 25, "icon": "network"},
+  "panes": [
+    {"id": "floor", "title": "The Floor", "kind": "floor", "order": 25}
+  ],
+  "capabilities": ["read"],
+  "settings_schema": []
+}
