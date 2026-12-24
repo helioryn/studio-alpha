@@ -135,6 +135,29 @@
   --floor-col-sage-ring: rgba(134, 217, 174, 0.45);
   --floor-col-stone-ring: rgba(154, 143, 125, 0.45);
   --floor-orb-ring: var(--floor-col-stone-ring);
+
+  /* --- usage & optimizations --- */
+  --usage-id-ember: #ff8a4c;
+  --usage-id-violet: #c792ea;
+  --usage-id-blue: #4f8cff;
+  --usage-id-teal: #3fb6a8;
+  --usage-id-rose: #e879a6;
+  --usage-id-amber: #f2a93b;
+  --usage-id-sage: #86d9ae;
+  --usage-id-cyan: #5fd4f4;
+  --usage-id-stone: #9a8f7d;
+  --usage-id-sand: #b7ac99;
+  --usage-tok-cache: #f2a93b;
+  --usage-tok-input: #93c5ea;
+  --usage-tok-write: #f09cb4;
+  --usage-tok-output: #86d9ae;
+  --usage-tok-reasoning: #b9a2f0;
+  --usage-bar-track: rgba(255, 255, 255, 0.07);
+  --usage-series-base: rgba(255, 255, 255, 0.09);
+  --usage-series-area: rgba(242, 169, 59, 0.16);
+  --usage-card-bg: linear-gradient(180deg, var(--ink-850), var(--ink-800));
+  --usage-cost-glow: radial-gradient(120% 130% at 0% 0%, rgba(242, 169, 59, 0.16), transparent 62%);
+  --usage-donut-track: rgba(255, 255, 255, 0.08);
 }
 
 * { box-sizing: border-box; }
@@ -1610,6 +1633,15 @@ td.num, th.num { text-align: right; white-space: nowrap; font-variant-numeric: t
 .nav-sep { width: 1px; align-self: stretch; margin: 8px 4px; background: var(--line); flex: none; }
 .tabs { min-width: 0; max-width: 100%; overflow-x: auto; scrollbar-width: none; }
 .tabs::-webkit-scrollbar { display: none; }
+/* Nine plugin tabs + the As-of stamp need to fit on a laptop top bar; tighten before scrolling. */
+@media (min-width: 761px) and (max-width: 1400px) {
+  .topbar { gap: var(--sp-3); }
+  .tabs { margin-left: var(--sp-3); gap: 2px; }
+  .tab { padding: 8px 8px; gap: 4px; }
+  .tab-secondary { padding: 8px 7px; }
+  .nav-sep { margin: 8px 2px; }
+  .asof { max-width: 190px; overflow: hidden; text-overflow: ellipsis; }
+}
 
 /* bottom bar / more sheet */
 .bb-more.is-active { color: var(--amber-bright); background: rgba(242, 169, 59, 0.1); }

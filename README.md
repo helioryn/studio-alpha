@@ -104,7 +104,9 @@ third-party runtime assets.
     feature-table bullets and word count — plus a Markdown report, for a configured repo and
     checkout), **Ask the Master** (OpenCode chat), **The Floor** (live agent mesh and
     activity feed, particle flow, quiet resting roster orbs for the core agents, and a
-    running/waiting/backlog Tasks rail from the ledger), **Your move** (owner decisions), **Studio actions** (radar sweep,
+    running/waiting/backlog Tasks rail from the ledger), **Usage & Optimizations** (token
+    usage/cost/cache efficiency, per-agent/project/task rollups and the measured
+    optimizations ledger), **Your move** (owner decisions), **Studio actions** (radar sweep,
     sitrep, retry failed CI on managed repos, audit), **Settings & access** (plugins,
     model/agent, cache TTL, capabilities, health, audit).
   - Everything is local, read-mostly and honest about unavailable sources.
@@ -126,7 +128,7 @@ The Studio Master's dashboard display name is **Ember** (role "Studio Master").
 
 The **Dashboard** is a separate local web app: it shows the Floor (live OpenCode sessions
 and their activity), lets you chat with the Studio Master, answer Waiting-on-owner
-decisions, view status/release stats, and run a few safe actions. It is bound to
+decisions, view status/release stats and token usage, and run a few safe actions. It is bound to
 `127.0.0.1` by default.
 
 ## Privacy and security
@@ -137,7 +139,7 @@ decisions, view status/release stats, and run a few safe actions. It is bound to
   Never port-forward it to the public internet.
 - **No telemetry, no cloud service, no external runtime assets.** Runtime data stays on
   your disk: `~/.config/studio-alpha/env` (mode 600), `~/.local/share/studio-alpha/`
-  (chat, audit, settings, jobs, stats/status/floor last-known caches) and
+  (chat, audit, settings, jobs, stats/status/floor/usage last-known caches) and
   `~/studio-alpha/studio/work/`.
 - **OpenCode auth stays in OpenCode.** The dashboard calls the local `opencode` CLI as an
   argv list and never reads or prints your provider keys. Audit entries and error payloads
@@ -175,8 +177,8 @@ rm -rf ~/studio-alpha ~/.config/studio-alpha ~/.local/share/studio-alpha
 
 ```sh
 cd dashboard
-python3 -m unittest discover -s tests -t .        # 232 tests
-node --test tests/js/core.test.mjs tests/js/floor.test.mjs tests/js/floor-tasks.test.mjs   # 123 tests
+python3 -m unittest discover -s tests -t .        # 255 tests
+node --test tests/js/core.test.mjs tests/js/floor.test.mjs tests/js/floor-tasks.test.mjs tests/js/usage.test.mjs   # 146 tests
 python3 -m py_compile studiodashboard/*.py studiodashboard/plugins/*/backend.py
 cd ../studio && node scripts/check-registry.mjs    # accepts an empty registry
 ```
