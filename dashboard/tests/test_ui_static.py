@@ -1,0 +1,503 @@
+"""Static-CSP, accessibility, shell-invariant and JS-logic tests for the Studio Dashboard plugin shell UI."""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import subprocess
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+STATIC = ROOT / "studiodashboard" / "static"
+PLUGINS = ROOT / "studiodashboard" / "plugins"
+PLUGIN_IDS = ["status", "activity", "releases", "ask", "decisions", "actions", "settings", "floor"]
+
+
+def _read(name: str) -> str:
+    return (STATIC / name).read_text(encoding="utf-8")
+
+
+def _all_js() -> dict[str, str]:
+    files = {p.name: p.read_text(encoding="utf-8") for p in sorted(STATIC.glob("*.js"))}
+    for plugin in PLUGIN_IDS:
+        for path in sorted((PLUGINS / plugin / "static").glob("*.js")):
+            files[f"{plugin}/{path.name}"] = path.read_text(encoding="utf-8")
+    return files
+
+
+def _all_css() -> dict[str, str]:
+    files = {p.name: p.read_text(encoding="utf-8") for p in sorted(STATIC.glob("*.css"))}
+    for plugin in PLUGIN_IDS:
+        for path in sorted((PLUGINS / plugin / "static").glob("*.css")):
+            files[f"{plugin}/{path.name}"] = path.read_text(encoding="utf-8")
+    return files
+
+
+def _luminance(hex_colour: str) -> float:
+    value = hex_colour.lstrip("#")
+    channels = [int(value[i : i + 2], 16) / 255 for i in (0, 2, 4)]
+    lin = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
+    return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+
+
+def contrast_ratio(fg: str, bg: str) -> float:
+    a, b = _luminance(fg), _luminance(bg)
+    hi, lo = max(a, b), min(a, b)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+class StaticCspAudit(unittest.TestCase):
+    def test_no_inline_scripts_or_styles_in_html(self):
+        html = _read("index.html")
+        self.assertEqual(re.findall(r"<script(?![^>]*\bsrc=)[^>]*>", html, re.I), [], "inline <script> found")
+        self.assertEqual(re.findall(r"<style\b", html, re.I), [], "inline <style> found")
+        self.assertEqual(re.findall(r"\sstyle\s*=", html, re.I), [], 'inline style="..." attribute found')
+        self.assertEqual(re.findall(r"\son[a-z]+\s*=", html, re.I), [], "inline event handler found")
+        self.assertNotIn("javascript:", html.lower())
+
+    def test_no_inline_styles_or_eval_in_any_js(self):
+        for name, js in _all_js().items():
+            with self.subTest(file=name):
+                self.assertEqual(re.findall(r"\.style\b", js), [], ".style mutation is not CSP-safe here")
+                self.assertEqual(re.findall(r"setAttribute\(\s*[\"']style[\"']", js), [])
+                self.assertEqual(re.findall(r"\beval\s*\(", js), [])
+                self.assertNotIn("new Function", js)
+                self.assertNotIn("innerHTML", js)
+                self.assertNotIn("document.write", js)
+                self.assertNotIn("insertAdjacentHTML", js)
+                # Only the SVG namespace URI is allowed as an http:// literal in JS.
+                external = [u for u in re.findall(r"https?://[^\s\"']+", js) if u != "http://www.w3.org/2000/svg"]
+                self.assertEqual(external, [], "unexpected external URL literal in JS")
+
+    def test_no_external_assets_or_fonts_anywhere(self):
+        html = _read("index.html")
+        self.assertNotIn("http://", html)
+        self.assertNotIn("https://", html)
+        for name, css in _all_css().items():
+            with self.subTest(file=name):
+                self.assertNotIn("http://", css)
+                self.assertNotIn("https://", css)
+                self.assertNotIn("//cdn", css)
+                self.assertNotIn("@import", css)
+                self.assertNotIn("url(", css)
+                self.assertNotIn("fonts.googleapis", css)
+                self.assertNotIn("@font-face", css)
+
+    def test_index_shell_hooks_and_assets(self):
+        html = _read("index.html")
+        for asset in ("/styles.css", "/core.js", "/app.js", "/favicon.svg"):
+            self.assertIn(asset, html)
+        # No hardcoded fallback nav buttons: nav is generated from GET /api/plugins manifests.
+        self.assertIsNone(re.search(r"<button[^>]*data-panel=", html), "legacy data-panel placeholder buttons must be gone")
+        self.assertIn('id="nav-desktop" class="tabs" aria-label="Panels"', html)
+        self.assertIn("Studio Dashboard", html)
+        for hook in ('id="nav-desktop"', 'id="nav-bottom"', 'id="pane"', 'id="modal-root"', 'id="toasts"', 'id="live-region"'):
+            self.assertIn(hook, html)
+        self.assertIn('aria-live="polite"', html)
+        for banned in ("hearth", "lantern", "book-path", "The Road", ">Road<", "Waypoints", "Constellation", "Terrain</h2>", ">Threads<", "Nerd mode", "release journey"):
+            self.assertNotIn(banned, html)
+
+    def test_shell_has_no_feature_specific_code(self):
+        shell = _read("app.js")
+        # Registry + generic refresh only; no feature plugin endpoints or panel copy in the shell.
+        for banned in (
+            "/api/plugins/status", "/api/plugins/ask", "/api/plugins/decisions", "/api/plugins/releases",
+            "/api/plugins/actions", "/api/plugins/settings", "/api/plugins/activity",
+            "Your move", "Checks", "Ask the Master", "presence-title", "Demo releases",
+        ):
+            self.assertNotIn(banned, shell, f"shell must not contain feature code: {banned}")
+        self.assertIn('"/api/plugins"', shell)
+        self.assertIn("/api/refresh", shell)
+        self.assertIn("createPanel", shell)
+        # Dynamic panel modules are loaded from the manifest's static_base.
+        self.assertIn("staticBase + \"panel.js\"", shell)
+        # Dead constants / duplicate primary list removed; primary ids come from core.
+        self.assertNotIn("CORE_COMPAT_ROUTES", shell)
+        self.assertNotIn("PRIMARY_IDS = [", shell)
+        self.assertIn("C.PRIMARY_IDS", shell)
+        # Compatibility routes referenced in the header comment only (existing server test expects these bytes).
+        self.assertIn("/api/status", shell)
+        self.assertIn("/api/releases", shell)
+        # Panels are unmounted on route change and the More sheet traps focus / removes its key listener.
+        self.assertIn("teardownPanel", shell)
+        self.assertIn("instance.unmount", shell)
+        self.assertIn("sheetKeyHandler", shell)
+        self.assertIn('removeEventListener("keydown", state.sheetKeyHandler)', shell)
+
+    def test_every_plugin_ships_a_manifest_and_self_contained_panel(self):
+        for plugin in PLUGIN_IDS:
+            with self.subTest(plugin=plugin):
+                manifest = json.loads((PLUGINS / plugin / "plugin.json").read_text(encoding="utf-8"))
+                self.assertEqual(manifest["id"], plugin)
+                self.assertIn("nav", manifest)
+                panel = PLUGINS / plugin / "static" / "panel.js"
+                self.assertTrue(panel.is_file(), f"{plugin} panel.js missing")
+                source = panel.read_text(encoding="utf-8")
+                self.assertIn("export function createPanel", source)
+                self.assertIn("mount(", source)
+                # Panels talk to the API through the shared ui.api client, never raw fetch/XHR.
+                self.assertNotIn("fetch(", source)
+                self.assertNotIn("XMLHttpRequest", source)
+        # Plugins use namespaced routes (or the documented core compatibility routes).
+        self.assertIn("/api/plugins/status/status", _all_js()["status/panel.js"])
+        self.assertIn("/api/plugins/decisions", _all_js()["status/panel.js"])
+        self.assertIn("/api/plugins/ask/thread", _all_js()["ask/panel.js"])
+        self.assertIn("/api/plugins/ask/messages", _all_js()["ask/panel.js"])
+        self.assertIn("/api/plugins/actions/radar-sweep", _all_js()["actions/panel.js"])
+        self.assertIn("/api/plugins/settings/overview", _all_js()["settings/panel.js"])
+        self.assertIn("/api/plugins/settings/settings", _all_js()["settings/panel.js"])
+        self.assertIn("/api/plugins/activity/activity", _all_js()["activity/panel.js"])
+        self.assertIn("/api/plugins/releases/stats", _all_js()["releases/panel.js"])
+        self.assertIn("/api/plugins/floor/feed", _all_js()["floor/panel.js"])
+        self.assertIn("/api/plugins/floor", _all_js()["floor/panel.js"])
+
+    def test_plugins_nav_primary_policy_and_manifest_driven(self):
+        core = _read("core.js")
+        self.assertIn("PRIMARY_IDS", core)
+        self.assertIn('["status", "releases", "ask"]', core)
+        shell = _read("app.js")
+        self.assertIn("C.shellModel(", shell)
+        self.assertIn("C.resolveRoute(", shell)
+        # Shell renders labels/icons from manifest fields, not hardcoded plugin labels.
+        self.assertIn("plugin.label", shell)
+        self.assertIn("plugin.icon", shell)
+
+
+class DesignSystemChecks(unittest.TestCase):
+    def test_tokens_defined_before_use(self):
+        css = _read("styles.css")
+        defined = set(re.findall(r"(--[a-z0-9-]+)\s*:", css))
+        used = set()
+        for source in _all_css().values():
+            used |= set(re.findall(r"var\((--[a-z0-9-]+)", source))
+        self.assertEqual(sorted(used - defined), [], "CSS custom properties used but not defined")
+        for token in ("--ink-900", "--text", "--amber", "--ember", "--font-serif", "--sp-4", "--r-lg", "--shadow-card", "--dur-med", "--ease-out", "--touch"):
+            self.assertIn(token, defined)
+
+    def test_reduced_motion_rules_present(self):
+        css = _read("styles.css")
+        self.assertIn("@media (prefers-reduced-motion: reduce)", css)
+        reduced_block = css.split("@media (prefers-reduced-motion: reduce)", 1)[1]
+        self.assertIn("animation: none", reduced_block)
+        self.assertIn(".flame .flame-shape", reduced_block)
+        all_js = "\n".join(_all_js().values())
+        self.assertIn("prefers-reduced-motion: reduce", all_js)
+        self.assertIn("matchMedia", all_js)
+
+    def test_your_move_is_vertical_expandable_cards_not_a_swipe_deck(self):
+        js = _read("yourmove.js")
+        css = _read("styles.css")
+        html = _read("index.html")
+        for gone in ("moves-deck", "moves-prev", "moves-next", "moves-nav", "deck-nav", "scroll-snap-type: x mandatory"):
+            self.assertNotIn(gone, html + js + css)
+        self.assertIn('"moves-list"', js)
+        self.assertIn("move-toggle", js)
+        self.assertIn("aria-expanded", js)
+        self.assertIn(".moves-list", css)
+        self.assertIn("grid-template-columns: repeat(2, minmax(0, 1fr))", css)
+        # Every decision card starts collapsed (expandedId starts null).
+        self.assertIn("expandedId: null", js)
+        # Decisions flow wires approve/deny/reply/later + revise and confirm step.
+        self.assertIn("revise,", js)
+        self.assertIn("decision-confirm", js)
+        self.assertIn("C.validateDecisionInput", js)
+        for action in ("approve", "deny", "reply", "later"):
+            self.assertIn(action, _read("core.js"))
+
+    def test_focus_visible_and_touch_targets(self):
+        css = _read("styles.css")
+        self.assertIn(":focus-visible", css)
+        self.assertRegex(css, r"--touch:\s*44px")
+        mobile_block = css.split("@media (max-width: 760px)", 1)[1]
+        self.assertIn(".bottombar", mobile_block)
+        self.assertIn("min-height: 52px", mobile_block)
+        # Desktop nav tabs are touch-sized too (review follow-up).
+        tab_block = css.split(".tab {", 1)[1].split("}", 1)[0]
+        self.assertIn("min-height: var(--touch)", tab_block)
+        self.assertNotIn("min-height: 38px", css)
+        # Shared controls use the 44px token.
+        self.assertIn("min-height: var(--touch)", css.split(".btn-ui {", 1)[1].split("}", 1)[0])
+        self.assertIn("min-height: var(--touch)", css.split(".input, .textarea, .select {", 1)[1].split("}", 1)[0])
+
+    def test_chat_panel_states_and_controls(self):
+        ask = _all_js()["ask/panel.js"]
+        for needle in ("/api/plugins/ask/thread", "/api/plugins/ask/messages", "/stop", "chat-new-btn", "chat-stop", "aria-live", "queue_full", "new messages", "Shift+Enter", "chat-empty", "chat-note"):
+            self.assertIn(needle, ask)
+        # Composer can send while a reply is running (no lock); stop button on queued/running replies.
+        self.assertIn("view.status === \"queued\" || view.status === \"running\"", ask)
+        self.assertIn("C.chatCanSend", ask)
+        # Reviewer round 2: bubble body is rebuilt from chatBubbleModel (streamed text shown, no stacking spinners).
+        self.assertIn("ui.clear(entry.textEl)", ask)
+        self.assertIn("C.chatBubbleModel(view)", ask)
+        # Initial load failure renders the error + Retry before the !loaded guard; chip isn't stuck on Loading.
+        self.assertIn("if (st.loadError)", ask)
+        self.assertLess(ask.index("if (st.loadError)"), ask.index("if (!st.loaded) return;"))
+        self.assertIn("retryInitialLoad", ask)
+        self.assertIn('setChip("Thread unavailable"', ask)
+        # Delta polling with ?since= + mergeMessages; full fetch on first load / after stop.
+        self.assertIn("C.chatPollSince(", ask)
+        self.assertIn("?since=", ask)
+        self.assertIn("C.mergeMessages(", ask)
+        self.assertIn("loadThread({ full: true })", ask)
+        self.assertIn("opts.delta", ask)
+
+    def test_review_followup_round2_fixes(self):
+        js = _all_js()
+        status = js["status/panel.js"]
+        settings = js["settings/panel.js"]
+        yourmove = _read("yourmove.js")
+        # Status read-only Your move refreshes when the ledger's Waiting-on-owner table changes.
+        self.assertIn("C.movesSignature(", status)
+        self.assertIn("movesReadonlySig", status)
+        # Settings Retry removes the stale load-error card.
+        self.assertIn("removeLoadErrorCard", settings)
+        self.assertLess(settings.index("removeLoadErrorCard();", settings.index("async function loadAll")), settings.index("try {", settings.index("async function loadAll")))
+        # Global refresh on Settings keeps an unsaved draft.
+        self.assertIn("hasUnsavedChanges()", settings)
+        self.assertIn("Unsaved changes kept", settings)
+        # Your-move empty state is reset on every render (cards appearing after empty hide it).
+        render_body = yourmove.split("function render() {", 1)[1].split("if (st.loadError)", 1)[0]
+        self.assertIn("empty.hidden = true", render_body)
+        # Poll failures are surfaced subtly on status/activity/releases.
+        for name, needle in (("status/panel.js", "Could not refresh Studio status"), ("activity/panel.js", "Could not refresh activity"), ("releases/panel.js", "Could not refresh release stats")):
+            self.assertIn(needle, js[name])
+            self.assertIn("firstFail", js[name])
+
+    def test_decisions_panel_and_settings_panel_states(self):
+        settings = _all_js()["settings/panel.js"]
+        for needle in ("Plugins", "Ask model", "Studio agent", "Cache TTL", "Capabilities", "Permissions", "Health checks", "Recent audit", "Config", "Access", "settingsErrorText", "reloadRegistry"):
+            self.assertIn(needle, settings)
+        # Model section: Auto default vs manual picker, refresh, model groups + free badges.
+        for needle in ("OpenCode default (recommended)", "Choose a model", "Refresh models", "/api/plugins/settings/models", "modelGroups", "OpenCode default:", "Use Auto instead"):
+            self.assertIn(needle, settings)
+        settings_css = _all_css()["settings/panel.css"]
+        for needle in (".model-mode-option", ".model-option", ".model-chain", "min-height: var(--touch)", "prefers-reduced-motion: reduce"):
+            self.assertIn(needle, settings_css)
+        self.assertIn("validateSettingsPayload", settings)
+        self.assertIn("cannot_disable_core", _read("core.js"))
+        # Secrets are never rendered: no direct env dump; config/env comes redacted from the overview endpoint.
+        self.assertNotIn("DASH_PIN", settings)
+        self.assertNotIn("process.env", settings)
+        actions = _all_js()["actions/panel.js"]
+        for needle in ("radar-sweep", "sitrep", "retry-ci", "/audit", "ctx.confirm(", "parseRunId", "allowedRepos"):
+            self.assertIn(needle, actions)
+        activity = _all_js()["activity/panel.js"]
+        for needle in ("sweeps_recent", "decisions_recent", "audit_recent", "active_tasks", "sources"):
+            self.assertIn(needle, activity)
+
+    def test_review_followup_fixes_preserved(self):
+        css = _read("styles.css")
+        all_js = "\n".join(_all_js().values())
+        # Green is steady: the release flare never animates the green presence card.
+        self.assertIn('.presence.is-flaring:not([data-presence="green"])', css)
+        self.assertIn('dataset.presence === "green"', all_js)
+        # Partial/unavailable checks styling + copy.
+        self.assertIn(".checks-repo.is-unavailable", css)
+        self.assertIn("Checks partial —", _read("core.js"))
+        # Verses copy comes from the helper: no doubled units, no hardcoded translation name.
+        self.assertIn("C.versesText(", all_js)
+        self.assertNotIn('verses_label + " million', all_js)
+        self.assertNotIn('+ "M verses"', all_js)
+        self.assertIn("C.newTranslationLabel(", all_js)
+        self.assertNotIn('"Türkçe · new"', all_js)
+        # issues.by_label guarded in full tables.
+        self.assertNotIn("issues.by_label.bug", all_js)
+        self.assertIn("issues.by_label || {}", all_js)
+        self.assertIn("(issueLabels.bug || 0)", all_js)
+        # Presence/checks state changes are announced politely.
+        self.assertIn("lastPresenceKey", all_js)
+        self.assertIn('"Studio status: "', all_js)
+
+    def test_aa_contrast_for_token_pairs(self):
+        pairs = [
+            ("#f3ecdf", "#0b0d0f", "body text on ink-900"),
+            ("#f3ecdf", "#13171b", "body text on ink-800"),
+            ("#d6cbb9", "#0f1215", "secondary text on ink-850"),
+            ("#b7ac99", "#0f1215", "muted text on ink-850"),
+            ("#9a8f7d", "#0f1215", "dim text on ink-850"),
+            ("#ffd07a", "#0f1215", "amber-bright link on ink-850"),
+            ("#ffab9e", "#13171b", "ember-bright error on ink-800"),
+            ("#86d9ae", "#0f1215", "sage success on ink-850"),
+            ("#1b1204", "#f2a93b", "dark text on amber button"),
+            ("#ffd488", "#35270f", "amber risk chip"),
+            ("#ffb1a6", "#3a1a16", "red risk chip"),
+            ("#a6ebc6", "#123024", "green risk chip"),
+            ("#b5dbf5", "#152938", "question risk chip"),
+            ("#a6ebc6", "#13171b", "all-green heading on ink-800"),
+            ("#a6ebc6", "#0f1215", "green on ink-850"),
+            ("#a6ebc6", "#10261c", "green checks line on green tint"),
+            ("#d6f7e8", "#10261c", "green check-chip name"),
+            ("#ffd488", "#2a1f0d", "running check-chip"),
+            ("#ffb1a6", "#2c1715", "failing check-chip"),
+            ("#ffd9d2", "#2c1715", "failing check-chip name"),
+            ("#ffe8bf", "#2a1f0d", "running check-chip name"),
+            # chat bubbles, forms, buttons, toasts
+            ("#ffe8bf", "#2a1f0d", "owner chat bubble text"),
+            ("#f3ecdf", "#1e242a", "master chat bubble text on ink-750"),
+            ("#f3ecdf", "#0b0d0f", "input text on ink-900"),
+            ("#b7ac99", "#0b0d0f", "input placeholder/muted on ink-900"),
+            ("#a6ebc6", "#10261c", "tone-good button text"),
+            ("#ffb1a6", "#2c1715", "tone-bad button text"),
+            ("#ffd488", "#2a1f0d", "tone-amber button text"),
+            ("#b5dbf5", "#152938", "tone-sky button text"),
+            ("#ffb1a6", "#2c1715", "chat error box"),
+            ("#d6f7e8", "#10261c", "toast good text"),
+            ("#ffe8bf", "#2a1f0d", "toast amber text"),
+            ("#ffd9d2", "#2c1715", "toast bad text"),
+            ("#a6ebc6", "#10261c", "perm method good"),
+            ("#ffd488", "#2a1f0d", "perm method POST"),
+            # The Floor: node states, status chip, summary pills, sheet text
+            ("#ffd07a", "#2a1f0d", "floor working pill"),
+            ("#c3aef4", "#221c31", "floor blocked pill"),
+            ("#ffb1a6", "#2c1715", "floor error pill"),
+            ("#ffd07a", "#0e1418", "floor working state on node"),
+            ("#c3aef4", "#0e1418", "floor blocked state on node"),
+            ("#ffb1a6", "#0e1418", "floor error state on node"),
+            ("#d5d0c8", "#0e1418", "floor unknown state on node"),
+            ("#b7ac99", "#0e1418", "floor idle state on node"),
+            ("#f3ecdf", "#0e1418", "floor name text on node"),
+            ("#d6cbb9", "#0e1418", "floor activity text on node"),
+            ("#a6ebc6", "#10261c", "floor status chip live"),
+            ("#ffd488", "#2a1f0d", "floor status chip partial"),
+            ("#ffb1a6", "#2c1715", "floor status chip unavailable"),
+            ("#b7ac99", "#0b0d0f", "floor updated/muted on ink-900"),
+            ("#b7ac99", "#13171b", "floor muted on ink-800 sheet"),
+            # Floor task/project + waiting/waiting-pill pairs
+            ("#ffd07a", "#0e1418", "floor waiting state on node"),
+            ("#ffd07a", "#2a1f0d", "floor waiting pill"),
+            ("#f3ecdf", "#0e1418", "floor task id on node"),
+            ("#d6cbb9", "#0e1418", "floor task title on node"),
+            ("#d6cbb9", "#0f1215", "floor project chip on ink-850"),
+            ("#b7ac99", "#0f1215", "floor sheet source note on ink-850"),
+            ("#f3ecdf", "#0f1215", "floor sheet task title on ink-850"),
+        ]
+        for fg, bg, label in pairs:
+            with self.subTest(pair=label):
+                self.assertGreaterEqual(contrast_ratio(fg, bg), 4.5, f"{label}: {fg} on {bg}")
+
+    def test_colour_is_never_the_only_signal(self):
+        js = "\n".join(_all_js().values())
+        for needle in ('"risk-chip"', "CI ", "presence-sentence", "presence-title"):
+            self.assertIn(needle, js)
+        self.assertIn("aria-current", _read("app.js"))
+
+    def test_node_tests_are_portable(self):
+        pkg = ROOT / "tests" / "js" / "package.json"
+        self.assertTrue(pkg.is_file())
+        self.assertEqual(json.loads(pkg.read_text(encoding="utf-8")).get("type"), "commonjs")
+        test_js = (ROOT / "tests" / "js" / "core.test.mjs").read_text(encoding="utf-8")
+        self.assertIn("new Function(", test_js)
+        self.assertNotIn("createRequire", test_js)
+        floor_js = (ROOT / "tests" / "js" / "floor.test.mjs").read_text(encoding="utf-8")
+        self.assertIn("new Function(", floor_js)
+        self.assertNotIn("createRequire", floor_js)
+
+    def test_the_floor_panel_contract_and_states(self):
+        floor = _all_js()["floor/panel.js"]
+        model = _all_js()["floor/floor-model.js"]
+        css = _all_css()["floor/panel.css"]
+        # Feed transport: snapshot + incremental feed by revision, 30s snapshot reconcile, reset + recovery refetch.
+        for needle in (
+            "/api/plugins/floor", "/api/plugins/floor/feed?since=", "reset", "poll", "removed",
+            "applyFeed", "applySnapshot", "tickStreams", "drainStreams", "prefers-reduced-motion: reduce",
+            "matchMedia", "aria-modal", "floor-sheet", "floor-orb-pulse", "floor-cursor", "parent_id",
+        ):
+            self.assertIn(needle, floor + "\n" + model)
+        # No raw fetch / inline styles (the shared ui.api client is the only network path).
+        self.assertIn("ui.api.get", floor)
+        for token in ("floor-field", "floor-node-bg", "floor-edge-active", "floor-blocked", "floor-col-ember"):
+            self.assertIn("--" + token + ":", _read("styles.css"))
+        # Reduced motion + phone list + desktop graph are styled.
+        self.assertIn("@media (prefers-reduced-motion: reduce)", css)
+        self.assertIn("animation: none !important", css)
+        self.assertIn("@media (max-width: 760px)", css)
+        self.assertIn("@media (min-width: 761px)", css)
+        # Idle groups + identity colour classes + visible state words (never colour-only).
+        self.assertIn("floor-cluster-row", floor)
+        self.assertIn("floor-state", floor)
+        self.assertIn('.floor-orb[data-colour="ember"]', css)
+        self.assertIn("floor-edge.is-flow", css)
+        # Ask panel named speakers: server speaker labels + Ember copy, no raw "Studio Master" speaker name.
+        ask = _all_js()["ask/panel.js"]
+        self.assertIn("res.speakers", ask)
+        self.assertIn("renderSpeaker", ask)
+        self.assertIn("chat-speaker", ask)
+        self.assertIn("Chat with Ember (Studio Master)", ask)
+        self.assertNotIn("Chat with the Studio Master", ask)
+        self.assertIn("chatSpeakerLabel", _read("core.js"))
+        self.assertIn("chatSpeaker", _read("core.js"))
+
+    def test_floor_task_waiting_shuttle_contract(self):
+        floor = _all_js()["floor/panel.js"]
+        model = _all_js()["floor/floor-model.js"]
+        css = _all_css()["floor/panel.css"]
+        # T-157: task/project helpers + display (pod/card line, project chip, sheet task box).
+        for needle in ("taskLabel", "nodeContext", "cleanTaskStatus", "projectSourceNote", "taskSourceNote"):
+            self.assertIn(needle, model)
+        for needle in ("floor-task-id", "floor-context", "floor-sheet-task-box", "floor-sheet-task-status"):
+            self.assertIn(needle, floor + "\n" + css)
+        # T-158: waiting presentation state, child-driven edge flow, stable edge reconciliation.
+        for needle in ("isWaiting", "waitingInfo", "waitingLabel", "presentationState", "edgeFlowActive", "edgeKey", "edgeDiff", "summaryPills"):
+            self.assertIn(needle, model)
+        self.assertIn("counts.waiting", model)
+        self.assertIn('data-tone="waiting"', css)
+        self.assertIn('data-state="waiting"', css)
+        self.assertIn("edgeEls", floor)
+        self.assertIn("M.edgeKey(", floor)
+        self.assertIn("function edgeDiff", model)
+        # T-159: icon-first cards + word-driven shuttle; no activity sentence on the card face.
+        for needle in ("cardModel", "cardAriaLabel", "shuttleModel", "pingpong", "shuttleFill", "floor-shuttle", "floor-bob"):
+            self.assertIn(needle, model + "\n" + floor + "\n" + css)
+        build_src = floor.split("function buildNodeButton", 1)[1].split("function buildHubButton", 1)[0]
+        self.assertNotIn("activityParts", build_src)
+        self.assertNotIn("floor-activity", build_src)
+        self.assertIn("shuttleParts", build_src)
+        self.assertIn("shuttleParts", floor)
+        self.assertIn("floor-shuttle", floor)
+        self.assertIn("cardModel", build_src)
+        self.assertIn("aria-label", build_src)
+        # Word-driven positions and static reduced-motion fill via CSP-safe data attributes.
+        for pos in range(0, 11):
+            self.assertIn(f'.floor-shuttle[data-pos="{pos}"] .floor-shuttle-thumb', css)
+            self.assertIn(f'.floor-shuttle[data-fill="{pos}"] .floor-shuttle-fill', css)
+        self.assertIn("floor-shuttle-sweep", css)
+        self.assertIn("floor-bob", css)
+        self.assertIn('data-paused="true"', css)
+        self.assertIn("animation-play-state: paused", css)
+        reduced = css.split("@media (prefers-reduced-motion: reduce)", 1)[1]
+        self.assertIn(".floor-shuttle-thumb { display: none; }", reduced)
+        self.assertIn(".floor-node-btn", reduced)
+        # Detail sheet keeps the activity text + aria/title expose it.
+        self.assertIn("activityParts(160)", floor)
+        self.assertIn("card.ariaLabel", floor)
+        self.assertIn("title: card.title", floor)
+
+    def test_favicon_is_local_svg(self):
+        favicon = _read("favicon.svg")
+        self.assertIn("<svg", favicon)
+        self.assertNotIn("http/", favicon.replace("http://www.w3.org/2000/svg", ""))
+
+
+class CoreJsTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "node not installed")
+    def test_core_helpers_via_node_test(self):
+        test_files = [ROOT / "tests" / "js" / "core.test.mjs", ROOT / "tests" / "js" / "floor.test.mjs"]
+        for test_file in test_files:
+            self.assertTrue(test_file.is_file())
+            proc = subprocess.run(
+                ["node", "--test", str(test_file)],
+                cwd=str(ROOT),
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+            )
+            if proc.returncode != 0:
+                self.fail(f"node --test {test_file.name} failed:\n{proc.stdout}\n{proc.stderr}")
+            self.assertIn("pass", proc.stdout + proc.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,863 @@
+// Pure JS tests for The Floor model (feed merge, word-by-word streaming, layout, honesty).
+// Loads floor-model.js as source (same portable pattern as core.test.mjs; no require/import of the UMD).
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+
+const modelPath = new URL("../../studiodashboard/plugins/floor/static/floor-model.js", import.meta.url);
+const modelSource = fs.readFileSync(modelPath, "utf8");
+const moduleShim = { exports: {} };
+const fakeGlobal = {};
+const loadModel = new Function(
+  "module",
+  "exports",
+  "globalThis",
+  modelSource + "\nreturn module.exports;"
+);
+const F = loadModel(moduleShim, moduleShim.exports, fakeGlobal);
+assert.equal(typeof F.applyFeed, "function");
+assert.equal(typeof fakeGlobal.StudioFloor.applyFeed, "function");
+
+function agent(overrides = {}) {
+  return Object.assign(
+    {
+      id: "ses_1",
+      session_id: "ses_1",
+      title: "Task session",
+      agent: "engineer",
+      name: "Engineer",
+      role: "Engineer",
+      icon: "wrench",
+      colour: "#4f8cff",
+      identity_source: "map",
+      state: "working",
+      active: true,
+      listed: true,
+      outcome: null,
+      parent_id: null,
+      location: { directory: "~/Projects/Dash", project: { id: "studio-dash", label: "Dashboard", matched: true } },
+      activity: {
+        kind: "text",
+        text: "",
+        tool: null,
+        tool_status: null,
+        streaming: true,
+        starting: false,
+        truncated: false,
+        at: "2026-12-23T14:00:00Z",
+      },
+      activity_error: null,
+      activity_skipped: false,
+      timestamps: { created_at: "2026-12-23T13:00:00Z", updated_at: "2026-12-23T14:00:00Z", busy_at: "2026-12-23T13:05:00Z", idle_at: null, updated_ms: 1000 },
+      rev: 1,
+    },
+    overrides
+  );
+}
+
+function idleAgent(overrides = {}) {
+  return agent(
+    Object.assign(
+      {
+        state: "idle",
+        active: false,
+        activity: null,
+        timestamps: { created_at: "2026-12-23T10:00:00Z", updated_at: "2026-12-23T11:00:00Z", busy_at: null, idle_at: "2026-12-23T11:00:00Z", updated_ms: 500 },
+      },
+      overrides
+    )
+  );
+}
+
+function snapshot(agents, extra = {}) {
+  return Object.assign(
+    {
+      ok: true,
+      generated_at: "2026-12-23T14:00:01Z",
+      revision: 5,
+      available: true,
+      status: "ok",
+      stale: false,
+      degraded: false,
+      error: null,
+      last_success_at: "2026-12-23T14:00:01Z",
+      sources: { session: { ok: true, pages: 1, returned: agents.length }, active: { ok: true, error: null }, messages: { ok: true, fetched: 1, errors: 0, error: null } },
+      filters: { window_hours: 24, limit: 60, total_sessions: agents.length, included: agents.length, active: 1 },
+      poll: { transport: "incremental-poll", endpoint: "/api/plugins/floor/feed", since_param: "since", interval_ms: 1000 },
+      activity_limits: { max_chars: 160 },
+      identity_version: 1,
+      agents,
+    },
+    extra
+  );
+}
+
+function feedPayload(agents, extra = {}) {
+  return Object.assign(
+    {
+      ok: true,
+      generated_at: "2026-12-23T14:00:02Z",
+      revision: 6,
+      since: 5,
+      since_applied: true,
+      reset: false,
+      available: true,
+      status: "ok",
+      stale: false,
+      degraded: false,
+      error: null,
+      last_success_at: "2026-12-23T14:00:02Z",
+      sources: { session: { ok: true }, active: { ok: true }, messages: { ok: true } },
+      interval_ms: 1000,
+      agents,
+      removed: [],
+    },
+    extra
+  );
+}
+
+test("applySnapshot builds nodes with full real text, revision, poll interval and max chars", () => {
+  const snap = snapshot([
+    agent({ session_id: "ses_1", activity: { kind: "text", text: "Reading the ledger now", streaming: true } }),
+    idleAgent({ session_id: "ses_2", name: "Lab", role: "Studio Master", agent: "studio" }),
+  ]);
+  const state = F.applySnapshot(null, snap, { nowMs: 100 });
+  assert.equal(state.revision, 5);
+  assert.equal(state.available, true);
+  assert.equal(state.interval_ms, 1000);
+  assert.equal(state.maxChars, 160);
+  assert.deepEqual(Object.keys(state.nodes).sort(), ["ses_1", "ses_2"]);
+  // Snapshot text is already real data: shown whole, nothing queued or invented.
+  assert.equal(state.nodes.ses_1.stream.shown, "Reading the ledger now");
+  assert.equal(state.nodes.ses_1.stream.buffer, "");
+  assert.equal(F.hasPending(state), false);
+  // First snapshot does not announce a wave of "is working" transitions for existing nodes.
+  assert.deepEqual(state.transitions.map((t) => t.type), ["added"]);
+});
+
+test("applySnapshot drops local nodes absent from the new snapshot", () => {
+  const first = F.applySnapshot(null, snapshot([agent({ session_id: "a" }), idleAgent({ session_id: "b" })]));
+  const second = F.applySnapshot(first, snapshot([agent({ session_id: "b", state: "idle", active: false })]));
+  assert.deepEqual(Object.keys(second.nodes), ["b"]);
+  assert.equal(second.transitions.some((t) => t.type === "removed" && t.id === "a"), true);
+});
+
+test("applyFeed appends real delta text but reveals nothing until tickStreams advances whole words", () => {
+  const start = F.applySnapshot(null, snapshot([agent({ session_id: "ses_1", activity: { kind: "text", text: "", streaming: true } })], { agents: [agent({ session_id: "ses_1", activity: { kind: "text", text: "", streaming: true } })] }));
+  const nextAgent = agent({ session_id: "ses_1", rev: 2, activity: { kind: "text", text: "Hello world ", streaming: true } });
+  const fed = F.applyFeed(start, feedPayload([Object.assign({}, nextAgent, { delta: { appended: "Hello world ", replaced: false, reason: "appended" }, state_changed: false })]), { nowMs: 1000 });
+  assert.equal(fed.nodes.ses_1.stream.shown, "");
+  assert.equal(fed.nodes.ses_1.stream.buffer, "Hello world ");
+  assert.equal(F.activityView(fed.nodes.ses_1).text, "");
+  assert.equal(F.activityView(fed.nodes.ses_1).cursor, true);
+  assert.equal(F.hasPending(fed), true);
+
+  // Before the word interval: nothing new.
+  const early = F.tickStreams(fed, 1000, { wordMs: 60, holdMs: 700 });
+  assert.equal(early.changedIds.length, 1);
+  assert.equal(early.state.nodes.ses_1.stream.shown, "Hello ");
+  assert.equal(early.state.nodes.ses_1.stream.buffer, "world ");
+  // Not due yet at +30ms.
+  const same = F.tickStreams(early.state, 1030, { wordMs: 60, holdMs: 700 });
+  assert.deepEqual(same.changedIds, []);
+  assert.equal(same.state.nodes.ses_1.stream.shown, "Hello ");
+  // Due at +60ms: second word appears whole.
+  const next = F.tickStreams(early.state, 1060, { wordMs: 60, holdMs: 700 });
+  assert.equal(next.state.nodes.ses_1.stream.shown, "Hello world ");
+  assert.equal(next.state.nodes.ses_1.stream.buffer, "");
+  assert.equal(F.hasPending(next.state), false);
+  // Canonical activity still matches the revealed text — never more than the server sent.
+  assert.equal(F.activityText(next.state.nodes.ses_1.activity), "Hello world ");
+  // Nothing left: ticking again invents nothing.
+  const idle = F.tickStreams(next.state, 5000, { wordMs: 60, holdMs: 700 });
+  assert.deepEqual(idle.changedIds, []);
+  assert.equal(idle.state.nodes.ses_1.stream.shown, "Hello world ");
+});
+
+test("a partial trailing word waits for its whitespace instead of showing broken words", () => {
+  const start = F.applySnapshot(null, snapshot([agent({ session_id: "s", activity: { kind: "text", text: "", streaming: true } })]));
+  const half = F.applyFeed(start, feedPayload([
+    Object.assign({}, agent({ session_id: "s", activity: { kind: "text", text: "Hel", streaming: true } }), { delta: { appended: "Hel", replaced: false, reason: "appended" } }),
+  ]), { nowMs: 1000 });
+  assert.equal(half.nodes.s.stream.buffer, "Hel");
+  const held = F.tickStreams(half, 1100, { wordMs: 60, holdMs: 700 });
+  assert.deepEqual(held.changedIds, []);
+
+  const full = F.applyFeed(half, feedPayload([
+    Object.assign({}, agent({ session_id: "s", activity: { kind: "text", text: "Hello ", streaming: true } }), { delta: { appended: "lo ", replaced: false, reason: "appended" } }),
+  ]), { nowMs: 1500 });
+  assert.equal(full.nodes.s.stream.buffer, "Hello ");
+  const shown = F.tickStreams(full, 1500, { wordMs: 60, holdMs: 700 });
+  assert.equal(shown.state.nodes.s.stream.shown, "Hello ");
+  assert.equal(shown.state.nodes.s.stream.buffer, "");
+
+  // A word that never gets a trailing space still appears after the tail hold (real text, not lost).
+  const tail = F.applyFeed(F.applySnapshot(null, snapshot([agent({ session_id: "t", activity: { kind: "text", text: "", streaming: true } })])),
+    feedPayload([Object.assign({}, agent({ session_id: "t", activity: { kind: "text", text: "done", streaming: true } }), { delta: { appended: "done", replaced: false, reason: "appended" } })]),
+    { nowMs: 2000 });
+  assert.deepEqual(F.tickStreams(tail, 2100, { wordMs: 60, holdMs: 700 }).changedIds, []);
+  const afterHold = F.tickStreams(tail, 2700, { wordMs: 60, holdMs: 700 });
+  assert.equal(afterHold.state.nodes.t.stream.shown, "done");
+});
+
+test("replaced deltas show the canonical text immediately; reasoning/kind changes replace too", () => {
+  const start = F.applySnapshot(null, snapshot([agent({ session_id: "s", activity: { kind: "text", text: "Old tail", streaming: true } })]));
+  const replaced = F.applyFeed(start, feedPayload([
+    Object.assign({}, agent({ session_id: "s", activity: { kind: "text", text: "New tail", streaming: true } }), { delta: { appended: "New tail", replaced: true, reason: "changed" } }),
+  ]), { nowMs: 1000 });
+  assert.equal(replaced.nodes.s.stream.shown, "New tail");
+  assert.equal(replaced.nodes.s.stream.buffer, "");
+  assert.equal(F.hasPending(replaced), false);
+
+  const tool = F.applyFeed(replaced, feedPayload([
+    Object.assign({}, agent({ session_id: "s", activity: { kind: "tool", text: "read work/ledger.md", tool: "read", tool_status: "running", streaming: false } }), { delta: { appended: "read work/ledger.md", replaced: true, reason: "kind_changed" } }),
+  ]), { nowMs: 1500 });
+  assert.equal(tool.nodes.s.activity.kind, "tool");
+  assert.equal(tool.nodes.s.stream.shown, "read work/ledger.md");
+  const view = F.activityView(tool.nodes.s);
+  assert.equal(view.kind, "tool");
+  assert.equal(view.text, "read work/ledger.md");
+  assert.equal(view.cursor, false);
+  assert.equal(view.glyph, "tool");
+});
+
+test("applyFeed tolerates empty/stale deltas and never advances beyond received text", () => {
+  const start = F.applySnapshot(null, snapshot([agent({ session_id: "s", activity: { kind: "text", text: "steady", streaming: true } })]));
+  const same = F.applyFeed(start, feedPayload([
+    Object.assign({}, agent({ session_id: "s", activity: { kind: "text", text: "steady", streaming: true } }), { delta: { appended: "", replaced: false, reason: "appended" } }),
+  ]), { nowMs: 100 });
+  assert.equal(same.nodes.s.stream.shown, "steady");
+  assert.equal(F.hasPending(same), false);
+
+  // A lying/truncated delta that is not a suffix snaps to the canonical text (no fake typing).
+  const bad = F.applyFeed(start, feedPayload([
+    Object.assign({}, agent({ session_id: "s", activity: { kind: "text", text: "steady now", streaming: true } }), { delta: { appended: "XYZ", replaced: false, reason: "appended" } }),
+  ]), { nowMs: 100 });
+  assert.equal(bad.nodes.s.stream.buffer, "");
+  assert.equal(bad.nodes.s.stream.shown, "steady now");
+});
+
+test("applyFeed merges metadata, removes vanished sessions, and keeps the last view on unavailable", () => {
+  const start = F.applySnapshot(null, snapshot([
+    agent({ session_id: "a" }),
+    agent({ session_id: "b", name: "Lab", role: "Studio Master", state: "idle", active: false }),
+  ]));
+  const updated = F.applyFeed(start, feedPayload([
+    Object.assign({}, agent({ session_id: "a", title: "Renamed", state: "blocked", active: true }), { delta: { appended: "", replaced: true, reason: "changed" }, state_changed: true }),
+  ], { removed: ["b"] }), { nowMs: 200 });
+  assert.equal(updated.nodes.a.title, "Renamed");
+  assert.equal(updated.nodes.a.state, "blocked");
+  assert.equal(updated.nodes.b, undefined);
+  assert.equal(updated.revision, 6);
+  assert.equal(updated.transitions.some((t) => t.type === "state" && t.from === "working" && t.to === "blocked"), true);
+  assert.equal(updated.transitions.some((t) => t.type === "removed" && t.id === "b"), true);
+
+  const unavailable = F.applyFeed(updated, {
+    ok: true, generated_at: "2026-12-23T14:00:05Z", revision: 7, since: 6, since_applied: true, reset: false,
+    available: false, status: "unavailable", stale: true, degraded: false, error: "OpenCode timed out",
+    last_success_at: "2026-12-23T14:00:02Z", sources: {}, interval_ms: 1000, agents: [], removed: [],
+  }, { nowMs: 300 });
+  assert.equal(unavailable.available, false);
+  assert.equal(unavailable.status, "unavailable");
+  assert.equal(unavailable.stale, true);
+  // Last view kept for context, but the model says unavailable (never calm green).
+  assert.deepEqual(Object.keys(unavailable.nodes), ["a"]);
+  assert.equal(F.statusSummary(unavailable).tone, "bad");
+  assert.equal(F.bannerModel(unavailable).kind, "error");
+  assert.match(F.bannerModel(unavailable).title, /unavailable/i);
+
+  const recovered = F.applyFeed(unavailable, feedPayload([], { revision: 8, available: true, status: "ok", stale: false }), { nowMs: 400 });
+  assert.equal(recovered.recovered, true);
+  assert.equal(recovered.available, true);
+  assert.match(F.describeTransitions(recovered), /live again/i);
+});
+
+test("reset feed payload replaces the node set with the reset list", () => {
+  const start = F.applySnapshot(null, snapshot([agent({ session_id: "old" })]));
+  const reset = F.applyFeed(start, feedPayload([
+    Object.assign({}, idleAgent({ session_id: "fresh" }), { delta: { appended: "", replaced: true, reason: "reset" }, state_changed: true }),
+  ], { reset: true, since: 5 }), { nowMs: 200 });
+  assert.deepEqual(Object.keys(reset.nodes), ["fresh"]);
+  assert.equal(reset.transitions.some((t) => t.type === "removed" && t.id === "old"), true);
+});
+
+test("stream cap keeps the tail (<= max_chars) and snap streaming clamps honestly", () => {
+  const long = "x".repeat(149) + " tail words";
+  const start = F.applySnapshot(null, snapshot([agent({ session_id: "s", activity: { kind: "text", text: "", streaming: true } })], { activity_limits: { max_chars: 160 } }));
+  const fed = F.applyFeed(start, feedPayload([
+    Object.assign({}, agent({ session_id: "s", activity: { kind: "text", text: long.slice(0, 160), streaming: true } }), { delta: { appended: long.slice(0, 160), replaced: false, reason: "appended" } }),
+  ]), { nowMs: 100 });
+  const drained = F.drainStreams(fed);
+  assert.equal(drained.nodes.s.stream.shown.length <= 160, true);
+  assert.equal(drained.nodes.s.stream.shown.endsWith("tail words"), true);
+  assert.equal(F.hasPending(drained), false);
+});
+
+test("activityView covers tool labels, starting, idle, skipped and errors honestly", () => {
+  const toolNode = agent({ activity: { kind: "tool", text: "bash: blood test", tool: "bash", tool_status: "running", streaming: false } });
+  assert.deepEqual(
+    { kind: F.activityView(toolNode).kind, text: F.activityView(toolNode).text, glyph: F.activityView(toolNode).glyph, cursor: F.activityView(toolNode).cursor },
+    { kind: "tool", text: "bash: blood test", glyph: "tool", cursor: false }
+  );
+  const starting = agent({ activity: { kind: "text", text: "starting…", starting: true, streaming: true } });
+  assert.equal(F.activityView(starting).kind, "starting");
+  assert.equal(F.activityView(starting).cursor, true);
+
+  const idleWithLast = idleAgent({ activity: { kind: "text", text: "last thing written", streaming: false } });
+  // Pod view says idle (no stale text); detail view still exposes the real last activity.
+  assert.equal(F.podActivityView(idleWithLast).text, "idle");
+  assert.equal(F.podActivityView(idleWithLast).cursor, false);
+  assert.equal(F.activityView(idleWithLast).text, "last thing written");
+
+  const erred = agent({ activity: null, activity_error: "messages timeout" });
+  assert.equal(F.activityView(erred).kind, "error");
+  assert.match(F.activityView(erred).note, /messages timeout/);
+  const skipped = agent({ activity: null, activity_skipped: true });
+  assert.equal(F.activityView(skipped).kind, "skipped");
+  assert.match(F.activityView(skipped).text, /not fetched/i);
+  const unknown = idleAgent({ state: "unknown" });
+  assert.equal(F.podActivityView(unknown).kind, "unknown");
+  assert.match(F.podActivityView(unknown).text, /unknown/i);
+});
+
+test("visualModel keeps active/live nodes first, clusters idle/unknown by project, and only uses real parent edges", () => {
+  const state = F.applySnapshot(null, snapshot([
+    idleAgent({ session_id: "i1", name: "Demo", agent: "studio", role: "Studio Master", location: { directory: "~/Projects/Demo", project: { id: "demo", label: "Demo", matched: true } } }),
+    idleAgent({ session_id: "i2", name: "Lab", agent: "studio", role: "Studio Master", location: { directory: "~/Projects/Lab", project: { id: null, label: "Lab", matched: false } } }),
+    agent({ session_id: "w1", name: "Ember", role: "Studio Master", agent: "studio", state: "working", active: true, parent_id: null, timestamps: { updated_ms: 900 } }),
+    agent({ session_id: "w2", name: "Engineer", state: "blocked", active: true, parent_id: "w1", timestamps: { updated_ms: 800 } }),
+    agent({ session_id: "w3", name: "Reviewer", state: "working", active: true, parent_id: "gone_parent", timestamps: { updated_ms: 700 } }),
+    idleAgent({ session_id: "p1", name: "Chief", state: "idle", active: false, parent_id: null, timestamps: { updated_ms: 600 } }),
+    agent({ session_id: "ctx", name: "Webmaster", state: "idle", active: false, parent_id: null, timestamps: { updated_ms: 500 } }),
+  ]));
+  // w3 has a real parent id, but that parent is not in the snapshot: no invented edge.
+  const model = F.visualModel(state);
+  // working nodes first (newest first), then blocked.
+  assert.deepEqual(model.live.map((n) => n.session_id), ["w1", "w3", "w2"]);
+  assert.deepEqual(model.graphNodes.map((n) => n.node.session_id), ["w1", "w3", "w2"]);
+  assert.deepEqual(model.edges, [{ from: "w1", to: "w2", active: true }]);
+  assert.equal(model.counts.working, 2);
+  assert.equal(model.counts.blocked, 1);
+  assert.equal(model.counts.idle, 4);
+  assert.equal(model.groups.length >= 2, true);
+  assert.equal(model.groups.every((g) => g.bucket === "idle"), true);
+  const labels = model.groups.map((g) => g.label);
+  assert.ok(labels.includes("Demo"));
+  assert.ok(labels.includes("Lab"));
+  assert.equal(model.groups.reduce((sum, g) => sum + g.count, 0), 4);
+});
+
+test("a parent that is idle but still present becomes a dim context node so the edge stays real", () => {
+  const state = F.applySnapshot(null, snapshot([
+    idleAgent({ session_id: "parent", name: "Ember", role: "Studio Master", timestamps: { updated_ms: 10 } }),
+    agent({ session_id: "child", name: "Engineer", state: "working", active: true, parent_id: "parent" }),
+  ]));
+  const model = F.visualModel(state);
+  assert.equal(model.live.length, 1);
+  assert.equal(model.context.length, 1);
+  assert.deepEqual(model.graphNodes.map((n) => [n.node.session_id, n.context]), [["child", false], ["parent", true]]);
+  // T-158: the edge flows because the child is working, even though the parent is idle (waiting).
+  assert.deepEqual(model.edges, [{ from: "parent", to: "child", active: true }]);
+});
+
+test("inactive errored sessions cluster under a distinct error bucket; active errors stay foreground", () => {
+  const state = F.applySnapshot(null, snapshot([
+    agent({ session_id: "e1", name: "UI/UX", state: "error", active: false, outcome: "failed", activity: null }),
+    agent({ session_id: "e2", name: "Engineer", state: "error", active: false, outcome: "cancelled", activity: null }),
+    agent({ session_id: "e3", name: "Reviewer", state: "error", active: true, outcome: null, activity: null }),
+    idleAgent({ session_id: "i1", name: "Lab", state: "idle", active: false }),
+  ]));
+  const model = F.visualModel(state);
+  assert.deepEqual(model.live.map((n) => n.session_id), ["e3"]);
+  const errorGroup = model.groups.find((g) => g.bucket === "error");
+  assert.ok(errorGroup);
+  assert.equal(errorGroup.count, 2);
+  assert.equal(F.bucketLabel("error", 2), "2 errors");
+  assert.equal(F.bucketLabel("error", 1), "1 error");
+  assert.equal(F.bucketLabel("idle", 3), "3 idle");
+  assert.equal(F.bucketLabel("unknown", 2), "2 unknown");
+  // Error groups sort before unknown/idle.
+  assert.equal(model.groups[0].bucket, "error");
+  // A block/error node with no activity says "no activity recorded", never "idle".
+  const activeError = F.activityView(state.nodes.e3);
+  assert.equal(activeError.kind, "muted");
+  assert.match(activeError.text, /no activity/i);
+  const blockedNoAct = F.activityView(agent({ state: "blocked", active: true, activity: null }));
+  assert.equal(blockedNoAct.kind, "muted");
+  // Pod view for clustered errored nodes says "error", never "idle".
+  assert.equal(F.podActivityView(state.nodes.e1).kind, "error");
+});
+
+test("unknown state (active source down) is not treated as working and is never called idle", () => {
+  const state = F.applySnapshot(null, snapshot([
+    agent({ session_id: "u1", name: "Engineer", state: "unknown", active: false, timestamps: { updated_ms: 10 } }),
+    agent({ session_id: "u2", name: "Chief", state: "unknown", active: false, timestamps: { updated_ms: 9 } }),
+  ], { status: "degraded", degraded: true, sources: { session: { ok: true }, active: { ok: false, error: "active timeout" }, messages: { ok: true } }, error: "active timeout" }));
+  const model = F.visualModel(state);
+  assert.equal(model.live.length, 0);
+  assert.equal(model.groups.length, 1);
+  assert.equal(model.groups[0].bucket, "unknown");
+  assert.equal(model.groups[0].count, 2);
+  assert.equal(model.counts.idle, 0);
+  assert.equal(model.counts.unknown, 2);
+  assert.equal(F.statusSummary(state).tone, "warn");
+  const banner = F.bannerModel(state);
+  assert.equal(banner.kind, "warn");
+  assert.match(banner.text, /active session states are unknown/);
+});
+
+test("layoutFloor places pods and hubs in bounds without overlapping and builds curved edges", () => {
+  const state = F.applySnapshot(null, snapshot([
+    agent({ session_id: "p", name: "Ember", parent_id: null }),
+    agent({ session_id: "c1", name: "Engineer", parent_id: "p" }),
+    agent({ session_id: "c2", name: "Reviewer", parent_id: "p" }),
+    idleAgent({ session_id: "i1", name: "Demo", location: { directory: "~/Projects/demo", project: { label: "Demo", matched: true } } }),
+    idleAgent({ session_id: "i2", name: "Lab", location: { directory: "~/Projects/lab", project: { label: "Lab", matched: false } } }),
+  ]));
+  const model = F.visualModel(state);
+  const layout = F.layoutFloor(model);
+  assert.equal(layout.empty, false);
+  assert.equal(Object.keys(layout.nodes).length, 3);
+  assert.equal(layout.hubs.length, 2);
+  assert.equal(layout.edges.length, 2);
+  const boxes = [];
+  Object.keys(layout.nodes).forEach((id) => {
+    const pos = layout.nodes[id];
+    assert.ok(pos.x >= 0 && pos.y >= 0, "node in bounds");
+    assert.ok(pos.x + pos.width <= layout.width, "node x in stage");
+    assert.ok(pos.y + pos.height <= layout.height, "node y in stage");
+    boxes.push(pos);
+  });
+  layout.hubs.forEach((hub) => {
+    assert.ok(hub.x >= 0 && hub.x + hub.width <= layout.width);
+    assert.ok(hub.y >= 0 && hub.y + hub.height <= layout.height);
+    boxes.push(hub);
+  });
+  for (let i = 0; i < boxes.length; i++) {
+    for (let j = i + 1; j < boxes.length; j++) {
+      const a = boxes[i];
+      const b = boxes[j];
+      const overlap = a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+      assert.equal(overlap, false, "boxes must not overlap");
+    }
+  }
+  layout.edges.forEach((edge) => {
+    assert.match(edge.d, /^M .* Q .*$/);
+    assert.equal(edge.active, true);
+  });
+  const empty = F.layoutFloor(F.visualModel(F.applySnapshot(null, snapshot([]))));
+  assert.equal(empty.empty, true);
+  assert.ok(empty.width >= 640);
+});
+
+test("fieldDots and takeWord are deterministic and pure", () => {
+  const dotsA = F.fieldDots(800, 400, 12);
+  const dotsB = F.fieldDots(800, 400, 12);
+  assert.deepEqual(dotsA, dotsB);
+  assert.equal(dotsA.length, 12);
+  dotsA.forEach((dot) => {
+    assert.ok(dot.x >= 0 && dot.x <= 800);
+    assert.ok(dot.y >= 0 && dot.y <= 400);
+  });
+  assert.deepEqual(F.takeWord("one two", false), { word: "one ", rest: "two" });
+  assert.equal(F.takeWord("one", false), null);
+  assert.deepEqual(F.takeWord("one", true), { word: "one", rest: "" });
+  assert.equal(F.takeWord("", false), null);
+});
+
+test("statusSummary and bannerModel stay honest for ok, degraded, stale, unavailable and fetch errors", () => {
+  const ok = F.applySnapshot(null, snapshot([agent()]));
+  assert.deepEqual(F.statusSummary(ok), { tone: "ok", label: "Live", detail: "" });
+  assert.equal(F.bannerModel(ok), null);
+
+  const stale = F.applyFeed(ok, feedPayload([], { available: false, status: "unavailable", stale: true, error: "timeout" }), { nowMs: 2 });
+  assert.equal(F.statusSummary(stale).label, "Unavailable");
+  assert.equal(F.bannerModel(stale).kind, "error");
+  assert.match(F.bannerModel(stale).text, /timeout\. Showing the last-known/i);
+
+  const fetchErr = Object.assign({}, ok, { fetchError: "Network error" });
+  const banner = F.bannerModel(fetchErr);
+  assert.equal(banner.kind, "error");
+  assert.match(banner.title, /Connection problem/);
+  assert.match(banner.text, /last loaded view/);
+  assert.equal(F.statusSummary(fetchErr).tone, "bad");
+});
+
+test("transitions describe working/blocked/finished in plain words for polite announcements", () => {
+  const start = F.applySnapshot(null, snapshot([agent({ session_id: "s", name: "Engineer", state: "idle", active: false })]));
+  const working = F.applyFeed(start, feedPayload([
+    Object.assign({}, agent({ session_id: "s", name: "Engineer", state: "working", active: true }), { delta: { appended: "", replaced: true, reason: "changed" }, state_changed: true }),
+  ]), { nowMs: 10 });
+  assert.match(F.describeTransitions(working), /Engineer is working\./);
+  const finished = F.applyFeed(working, feedPayload([
+    Object.assign({}, idleAgent({ session_id: "s", name: "Engineer" }), { delta: { appended: "", replaced: true, reason: "cleared" }, state_changed: true }),
+  ]), { nowMs: 20 });
+  assert.match(F.describeTransitions(finished), /Engineer finished\./);
+});
+
+test("colourKey maps identity colours to CSS classes and falls back to stone", () => {
+  assert.equal(F.colourKey("#ff8a4c"), "ember");
+  assert.equal(F.colourKey("#4F8CFF"), "blue");
+  assert.equal(F.colourKey("#86d9ae"), "sage");
+  assert.equal(F.colourKey("#123456"), "stone");
+  assert.equal(F.colourKey(null), "stone");
+});
+
+// --- T-157: project + task presentation helpers -----------------------------
+
+function realNode(overrides = {}) {
+  return agent(Object.assign({
+    title: "T-146 Windows update hint fix",
+    project: { id: "demo", label: "Demo", matched: true, source: "task" },
+    task: {
+      id: "T-20261223-146",
+      title: "Demo desktop: stale Windows update hint",
+      status: "done — PR [#79](https://github.com/example/demo/pull/79) squash-merged `ce6154f`",
+      source: "title",
+    },
+  }, overrides));
+}
+
+test("taskLabel builds compact id · title labels and truncates long titles", () => {
+  assert.equal(F.taskLabel({ id: "T-20261223-146", title: "Emit the hint fix" }), "T-20261223-146 · Emit the hint fix");
+  assert.equal(F.taskLabel({ id: "T-1" }), "T-1");
+  assert.equal(F.taskLabel({ title: "Only a title" }), "Only a title");
+  assert.equal(F.taskLabel(null), "");
+  assert.equal(F.taskLabel({ id: " ", title: "  " }), "");
+  const long = "Demo desktop: stale Windows update hint (" + "very long explanation ".repeat(20) + ")";
+  const short = F.taskLabel({ id: "T-20261223-146", title: long }, 32);
+  assert.ok(short.startsWith("T-20261223-146 · "));
+  assert.ok(short.endsWith("…"));
+  assert.ok(short.length <= "T-20261223-146 · ".length + 32);
+  const ctx = F.nodeContext(agent({
+    title: "T-1 long",
+    project: null,
+    task: { id: "T-1", title: long, status: "x ".repeat(200), source: "title" },
+  }));
+  assert.ok(ctx.taskTitle.endsWith(")"));
+  assert.ok(ctx.taskStatus.length <= 160);
+  assert.ok(ctx.taskStatus.endsWith("…"));
+});
+
+test("cleanTaskStatus strips markdown links/code/emphasis, collapses space and caps", () => {
+  const clean = F.cleanTaskStatus("slice 1 merged `1bea6ae` (PR [#9](https://github.com/example/studio-dash/pull/9)); **live** verified");
+  assert.equal(clean, "slice 1 merged 1bea6ae (PR #9); live verified");
+  assert.equal(F.cleanTaskStatus("[Review](https://example.test/x)   done"), "Review done");
+  assert.equal(F.cleanTaskStatus("![alt](https://e/x.png) ok"), "alt ok");
+  assert.equal(F.cleanTaskStatus("__bold__ and `code`"), "bold and code");
+  assert.equal(F.cleanTaskStatus(null), "");
+  assert.equal(F.cleanTaskStatus("   "), "");
+  const capped = F.cleanTaskStatus("word ".repeat(80), 40);
+  assert.ok(capped.length <= 40);
+  assert.ok(capped.endsWith("…"));
+  assert.equal(capped.endsWith(" …"), false);
+});
+
+test("nodeContext resolves project, task line, fallback title, dedupe and honest nulls", () => {
+  const ctx = F.nodeContext(realNode());
+  assert.equal(ctx.project, "Demo");
+  assert.equal(ctx.projectSource, "task");
+  assert.equal(ctx.projectNote, "from task");
+  assert.equal(ctx.projectMatched, true);
+  assert.equal(ctx.taskId, "T-20261223-146");
+  assert.equal(ctx.taskTitle, "Demo desktop: stale Windows update hint");
+  assert.equal(ctx.taskNote, "from session title");
+  assert.equal(ctx.taskStatus, "done — PR #79 squash-merged ce6154f");
+  assert.equal(ctx.kind, "task");
+  assert.equal(ctx.line, "T-20261223-146 · Demo desktop: stale Windows update hint");
+  assert.equal(ctx.taskTitleDup, false);
+
+  // No task -> fall back to session title; no project -> show nothing (never the directory basename).
+  const bare = agent({ title: "Lab S2 site generator", project: null, task: null });
+  const bctx = F.nodeContext(bare);
+  assert.equal(bctx.project, "");
+  assert.equal(bctx.projectNote, "");
+  assert.equal(bctx.kind, "title");
+  assert.equal(bctx.taskId, "");
+  assert.equal(bctx.line, "Lab S2 site generator");
+
+  // Studio fallback stays honest: label shown, matched false, note says folder fallback.
+  const studio = idleAgent({
+    title: "Studio Deep Convo.",
+    project: { id: "studio", label: "Studio", matched: false, source: "path-fallback" },
+    task: null,
+  });
+  const sctx = F.nodeContext(studio);
+  assert.equal(sctx.project, "Studio");
+  assert.equal(sctx.projectMatched, false);
+  assert.equal(sctx.projectNote, "folder fallback");
+  assert.equal(sctx.line, "Studio Deep Convo.");
+
+  // Parent-inherited project/task notes.
+  const inherited = idleAgent({
+    title: "Child session",
+    project: { id: "lab", label: "Lab", matched: true, source: "parent" },
+    task: { id: "T-1", title: "Parent task", status: "queued", source: "parent" },
+  });
+  const ictx = F.nodeContext(inherited);
+  assert.equal(ictx.projectNote, "inherited from parent");
+  assert.equal(ictx.taskNote, "inherited from parent");
+
+  // Session title equal to task title -> dedupe flag for the sheet heading.
+  const dup = agent({ title: "Emit the thing", task: { id: "T-1", title: "  Emit   the thing ", status: "", source: "title" } });
+  assert.equal(F.nodeContext(dup).taskTitleDup, true);
+
+  // Legacy payloads without a top-level project fall back to location.project.label only.
+  const legacy = agent({ project: undefined, task: null });
+  delete legacy.project;
+  assert.equal(F.nodeContext(legacy).project, "Dashboard");
+  const unknownDir = agent({
+    title: "Mystery",
+    project: null,
+    task: null,
+    location: { directory: "/tmp/some/folder", project: { id: null, label: null, matched: false } },
+  });
+  assert.equal(F.nodeContext(unknownDir).project, "");
+  assert.equal(F.projectLabel(realNode()), "Demo");
+  assert.equal(F.projectLabel(unknownDir), "folder");
+
+  // Snapshot preserves task/project fields untouched.
+  const snapState = F.applySnapshot(null, snapshot([realNode({ session_id: "rt" })]));
+  assert.equal(snapState.nodes.rt.project.label, "Demo");
+  assert.equal(snapState.nodes.rt.task.id, "T-20261223-146");
+  assert.equal(F.nodeContext(null).line, "");
+});
+
+// --- T-158: waiting state, edge flow follows the working child --------------
+
+test("waiting: idle parent with a working child is waiting, counted separately from idle", () => {
+  const state = F.applySnapshot(null, snapshot([
+    idleAgent({ session_id: "parent", name: "Ember", role: "Studio Master", state: "idle", active: false }),
+    agent({ session_id: "child", name: "Engineer", parent_id: "parent", state: "working", active: true }),
+    idleAgent({ session_id: "rest", name: "Chief" }),
+  ]));
+  const nodes = state.nodes;
+  assert.equal(F.isWaiting(nodes.parent, nodes), true);
+  assert.equal(F.isWaiting(nodes.child, nodes), false);
+  assert.equal(F.waitingLabel(nodes.parent, nodes), "waiting on Engineer");
+  assert.equal(F.presentationState(nodes.parent, nodes), "waiting");
+  const winfo = F.waitingInfo(nodes.parent, nodes);
+  assert.deepEqual(winfo.names, ["Engineer"]);
+  assert.equal(winfo.count, 1);
+
+  const model = F.visualModel(state);
+  assert.equal(model.counts.waiting, 1);
+  assert.equal(model.counts.idle, 1);
+  assert.equal(model.live.map((n) => n.session_id).includes("child"), true);
+  assert.equal(model.context.map((n) => n.session_id).includes("parent"), true);
+  assert.equal(model.groups.reduce((sum, g) => sum + g.count, 0), 1);
+  assert.ok(model.waiting.parent && model.waiting.parent.label === "waiting on Engineer");
+
+  const pills = F.summaryPills(model, state).map((p) => p[1]);
+  assert.ok(pills.includes("1 waiting"));
+  assert.ok(pills.includes("1 idle"));
+  assert.equal(pills.includes("2 idle"), false);
+  assert.ok(pills.includes("3 sessions"));
+
+  const card = F.cardModel(nodes.parent, nodes);
+  assert.equal(card.state, "waiting");
+  assert.equal(card.stateText, "waiting on Engineer");
+  assert.equal(card.waiting, true);
+  assert.equal(card.shuttle.mode, "rest");
+  assert.match(card.ariaLabel, /waiting on Engineer/);
+});
+
+test("waiting: several working children use count label; a working parent stays working", () => {
+  const state = F.applySnapshot(null, snapshot([
+    idleAgent({ session_id: "parent", name: "Ember" }),
+    agent({ session_id: "c1", name: "Reviewer", parent_id: "parent", state: "working", active: true }),
+    agent({ session_id: "c2", name: "Engineer", parent_id: "parent", state: "blocked", active: true }),
+  ]));
+  const nodes = state.nodes;
+  const winfo = F.waitingInfo(nodes.parent, nodes);
+  assert.equal(winfo.count, 2);
+  assert.deepEqual(winfo.names, ["Engineer", "Reviewer"]);
+  assert.equal(winfo.label, "waiting on 2 agents");
+  assert.equal(F.cardModel(nodes.parent, nodes).stateText, "waiting on 2 agents");
+  assert.equal(F.visualModel(state).counts.waiting, 1);
+
+  const busyParent = F.applySnapshot(null, snapshot([
+    agent({ session_id: "parent", name: "Ember", state: "working", active: true }),
+    agent({ session_id: "c1", name: "Engineer", parent_id: "parent", state: "working", active: true }),
+  ]));
+  assert.equal(F.isWaiting(busyParent.nodes.parent, busyParent.nodes), false);
+  assert.equal(F.presentationState(busyParent.nodes.parent, busyParent.nodes), "working");
+  assert.equal(F.visualModel(busyParent).counts.waiting, 0);
+  assert.equal(F.visualModel(busyParent).counts.working, 2);
+});
+
+test("edge flow follows the working child and stays stable across the parent's state flap", () => {
+  function graphFor(parentState, parentActive) {
+    return F.applySnapshot(null, snapshot([
+      Object.assign(idleAgent({ session_id: "parent", name: "Ember" }), { state: parentState, active: parentActive }),
+      agent({ session_id: "child", name: "Engineer", parent_id: "parent", state: "working", active: true }),
+    ]));
+  }
+  const idleParent = graphFor("idle", false);
+  const workingParent = graphFor("working", true);
+  const mIdle = F.visualModel(idleParent);
+  const mWork = F.visualModel(workingParent);
+  assert.equal(mIdle.edges.length, 1);
+  assert.equal(mIdle.edges[0].from, "parent");
+  assert.equal(mIdle.edges[0].to, "child");
+  assert.equal(mIdle.edges[0].active, true);
+  assert.equal(mWork.edges[0].active, true);
+  assert.equal(mIdle.edges[0].d, mWork.edges[0].d);
+  // Reconcile plan: unchanged edge is kept untouched (its animation never restarts).
+  const plan = F.edgeDiff(mIdle.edges, mWork.edges);
+  assert.deepEqual(plan.kept, ["parent->child"]);
+  assert.deepEqual(plan.updated, []);
+  assert.deepEqual(plan.created, []);
+  assert.equal(F.edgeFlowActive(workingParent.nodes.child, workingParent.nodes.parent), true);
+  assert.equal(F.edgeFlowActive(idleAgent({ session_id: "c" }), workingParent.nodes.parent), false);
+
+  // Not-foreground child shown as context (parent of a working grandchild): its incoming edge is static.
+  const nested = F.applySnapshot(null, snapshot([
+    agent({ session_id: "parent", name: "Ember", state: "working", active: true }),
+    idleAgent({ session_id: "child", name: "Engineer", parent_id: "parent" }),
+    agent({ session_id: "grand", name: "Reviewer", parent_id: "child", state: "working", active: true }),
+  ]));
+  const mNested = F.visualModel(nested);
+  const edgeToChild = mNested.edges.find((e) => e.from === "parent" && e.to === "child");
+  const edgeToGrand = mNested.edges.find((e) => e.from === "child" && e.to === "grand");
+  assert.ok(edgeToChild);
+  assert.equal(edgeToChild.active, false);
+  assert.ok(edgeToGrand);
+  assert.equal(edgeToGrand.active, true);
+
+  // edgeDiff create/update/remove paths.
+  assert.deepEqual(F.edgeDiff(mIdle.edges, []).removed, ["parent->child"]);
+  assert.deepEqual(F.edgeDiff([], mIdle.edges).created, ["parent->child"]);
+  const changed = [{ from: "parent", to: "child", d: mIdle.edges[0].d, active: false }];
+  assert.deepEqual(F.edgeDiff(mIdle.edges, changed).updated, ["parent->child"]);
+});
+
+// --- T-159: word-driven shuttle, icon-first card model ----------------------
+
+test("stream steps advance one per revealed word and drive a ping-pong shuttle", () => {
+  const start = F.applySnapshot(null, snapshot([agent({ session_id: "s", activity: { kind: "text", text: "", streaming: true } })]));
+  const fed = F.applyFeed(start, feedPayload([
+    Object.assign({}, agent({ session_id: "s", activity: { kind: "text", text: "one two three four ", streaming: true } }),
+      { delta: { appended: "one two three four ", replaced: false, reason: "appended" } }),
+  ]), { nowMs: 1000 });
+  assert.equal(fed.nodes.s.stream.steps, 0);
+  let cur = fed;
+  let t = 1000;
+  for (let i = 0; i < 4; i++) {
+    const res = F.tickStreams(cur, t, { wordMs: 60, holdMs: 700 });
+    cur = res.state;
+    t += 60;
+  }
+  assert.equal(cur.nodes.s.stream.steps, 4);
+  assert.equal(cur.nodes.s.stream.buffer, "");
+  const shuttle = F.shuttleModel(cur.nodes.s, cur.nodes);
+  assert.equal(shuttle.mode, "bounce");
+  assert.equal(shuttle.steps, 4);
+  assert.equal(shuttle.pos, F.shuttlePosition(4));
+
+  // Ping-pong boundaries: bounces off both ends and repeats deterministically.
+  assert.equal(F.pingpong(0, 10), 0);
+  assert.equal(F.pingpong(5, 10), 0.5);
+  assert.equal(F.pingpong(10, 10), 1);
+  assert.equal(F.pingpong(15, 10), 0.5);
+  assert.equal(F.pingpong(20, 10), 0);
+  assert.equal(F.shuttlePosition(0), 0);
+  assert.equal(F.shuttlePosition(10), 10);
+  assert.equal(F.shuttlePosition(11), 9);
+  assert.equal(F.shuttlePosition(13), 7);
+  assert.equal(F.shuttlePosition(20), 0);
+  assert.equal(F.wordCount("  one  two\nthree "), 3);
+  assert.equal(F.wordCount(""), 0);
+
+  // Replaced delta resets the step count to the canonical word count.
+  const replaced = F.applyFeed(cur, feedPayload([
+    Object.assign({}, agent({ session_id: "s", activity: { kind: "text", text: "fresh words", streaming: true } }),
+      { delta: { appended: "fresh words", replaced: true, reason: "changed" } }),
+  ]), { nowMs: 2000 });
+  assert.equal(replaced.nodes.s.stream.steps, 2);
+
+  // Reduced-motion drain advances steps by the buffered real words (no invention).
+  const buffered = F.applyFeed(replaced, feedPayload([
+    Object.assign({}, agent({ session_id: "s", activity: { kind: "text", text: "fresh words plus more", streaming: true } }),
+      { delta: { appended: " plus more", replaced: false, reason: "appended" } }),
+  ]), { nowMs: 3000 });
+  const drained = F.drainStreams(buffered);
+  assert.equal(drained.nodes.s.stream.buffer, "");
+  assert.ok(drained.nodes.s.stream.steps >= 4);
+});
+
+test("shuttle modes: tool sweep, starting sweep, idle/waiting rest, deterministic static fill", () => {
+  const toolNode = agent({ activity: { kind: "tool", text: "", tool: "bash", tool_status: "running", streaming: false } });
+  assert.equal(F.shuttleMode(toolNode, { ses_1: toolNode }), "sweep");
+  assert.equal(F.shuttleModel(toolNode, { ses_1: toolNode }).sweep, true);
+  const toolStreaming = agent({ activity: { kind: "tool", text: "", tool: "read", tool_status: "streaming", streaming: false } });
+  assert.equal(F.shuttleModel(toolStreaming, { ses_1: toolStreaming }).mode, "sweep");
+  const toolDone = agent({ activity: { kind: "tool", text: "", tool: "bash", tool_status: "completed", streaming: false } });
+  assert.equal(F.shuttleModel(toolDone, { ses_1: toolDone }).mode, "sweep");
+  const idleTool = idleAgent({ session_id: "ses_3", activity: { kind: "tool", text: "", tool: "bash", tool_status: "completed", streaming: false } });
+  assert.equal(F.shuttleModel(idleTool, { ses_3: idleTool }).mode, "rest");
+  const starting = agent({ activity: { kind: "text", text: "starting…", starting: true, streaming: true } });
+  assert.equal(F.shuttleMode(starting, { ses_1: starting }), "sweep");
+  const noActivity = agent({ state: "working", active: true, activity: null });
+  assert.equal(F.shuttleMode(noActivity, { ses_1: noActivity }), "sweep");
+
+  const idle = idleAgent({ session_id: "ses_2", activity: { kind: "text", text: "old text", streaming: false } });
+  const idleShuttle = F.shuttleModel(idle, { ses_2: idle });
+  assert.equal(idleShuttle.mode, "rest");
+  assert.equal(idleShuttle.pos, 0);
+  assert.equal(idleShuttle.fill, 0);
+
+  // Waiting parent rests (no shuttle motion while waiting on a child).
+  const nodes = {
+    p: idleAgent({ session_id: "p" }),
+    c: agent({ session_id: "c", parent_id: "p", state: "working", active: true }),
+  };
+  assert.equal(F.shuttleModel(nodes.p, nodes).mode, "rest");
+
+  // Static fill fraction: bounded, deterministic, monotonic until the recent-word cap.
+  for (let i = 0; i <= 20; i++) {
+    const fill = F.shuttleFill(i);
+    assert.ok(fill >= 0 && fill <= 10);
+    assert.equal(fill, F.shuttleFill(i));
+  }
+  assert.equal(F.shuttleFill(0), 0);
+  assert.ok(F.shuttleFill(1) >= 1);
+  assert.equal(F.shuttleFill(6), 5);
+  assert.equal(F.shuttleFill(12), 10);
+  assert.equal(F.shuttleFill(50), 10);
+});
+
+test("card model hides activity text on the face while aria-label/title/sheet keep it", () => {
+  const node = realNode({
+    session_id: "c1",
+    name: "Engineer",
+    role: "Engineer",
+    state: "working",
+    active: true,
+    activity: { kind: "text", text: "Reading the ledger now and writing the test", streaming: true },
+  });
+  const nodes = { c1: node };
+  const card = F.cardModel(node, nodes);
+  assert.equal(card.project, "Demo");
+  assert.equal(card.taskLine, "T-20261223-146 · Demo desktop: stale Windows update hint");
+  assert.equal(card.state, "working");
+  assert.equal(card.bob, true);
+  assert.equal(card.waiting, false);
+  // No visible activity sentence anywhere on the card face.
+  assert.equal("activity" in card, false);
+  const visible = JSON.stringify({ n: card.name, r: card.role, p: card.project, t: card.taskLine, s: card.stateText, sh: card.shuttle });
+  assert.equal(visible.includes("Reading the ledger"), false);
+  // Accessible name + hover title still carry the full context and the activity text.
+  assert.match(card.ariaLabel, /Engineer/);
+  assert.match(card.ariaLabel, /Demo/);
+  assert.match(card.ariaLabel, /T-20261223-146/);
+  assert.match(card.ariaLabel, /Reading the ledger now/);
+  assert.match(card.title, /Reading the ledger now/);
+  // Detail sheet view still exposes the full activity text.
+  assert.match(F.activityView(node).text, /Reading the ledger now/);
+  // Tool activity aria label is readable too.
+  const tool = agent({ session_id: "t", state: "working", active: true, activity: { kind: "tool", text: "", tool: "bash", tool_status: "running", streaming: false } });
+  const toolCard = F.cardModel(tool, { t: tool });
+  assert.match(toolCard.ariaLabel, /tool: bash running/);
+  assert.equal(toolCard.shuttle.mode, "sweep");
+});

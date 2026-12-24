@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "owner": {
+    "name": "",
+    "email": ""
+  },
+  "webhook": {
+    "enabled": false,
+    "url": "",
+    "api_key_env": "STUDIO_NOTIFY_API_KEY",
+    "note": "Disabled by default. Set enabled=true, a webhook URL, and (if needed) the API key env var name. Copy this file to notifications.json to configure; never commit real addresses or keys."
+  },
+  "policy": {
+    "send_for": [
+      "major incidents (site down, broken production deploy/release, security/data risk, failed rollback)",
+      "amber or red owner decisions that need approval",
+      "resolution updates for an incident already reported",
+      "explicit notification test"
+    ],
+    "do_not_send_for": [
+      "routine work already logged in the ledger",
+      "failing checks on an unmerged PR",
+      "public reply drafts unless explicitly escalated",
+      "duplicate alerts for the same unchanged incident"
+    ]
+  }
+}

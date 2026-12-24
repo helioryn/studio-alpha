@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "id": "status",
+  "name": "Studio status",
+  "description": "Live Studio status: ledger tasks, waiting-on-owner items, radar state, open PRs and CI, releases, optional deploy status and disk usage.",
+  "version": "1.0.0",
+  "core": false,
+  "nav": {
+    "label": "Status",
+    "order": 20,
+    "icon": "gauge"
+  },
+  "panes": [
+    {
+      "id": "status",
+      "title": "Studio status",
+      "kind": "status",
+      "order": 20
+    }
+  ],
+  "capabilities": [
+    "read"
+  ],
+  "settings_schema": []
+}

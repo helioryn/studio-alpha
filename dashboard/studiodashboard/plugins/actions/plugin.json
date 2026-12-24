@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "id": "actions",
+  "name": "Studio actions",
+  "description": "Run a radar sweep, generate a sitrep, or retry failed CI on an allowlisted repository. Every action is argv-only, PIN-gated and audited.",
+  "version": "1.0.0",
+  "core": false,
+  "nav": {
+    "label": "Actions",
+    "order": 60,
+    "icon": "bolt"
+  },
+  "panes": [
+    {
+      "id": "actions",
+      "title": "Studio actions",
+      "kind": "actions",
+      "order": 60
+    }
+  ],
+  "capabilities": [
+    "read",
+    "run-script",
+    "github-rerun"
+  ],
+  "settings_schema": []
+}

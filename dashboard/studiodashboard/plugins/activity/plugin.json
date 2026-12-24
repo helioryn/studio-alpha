@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "id": "activity",
+  "name": "Activity",
+  "description": "Recent Studio activity: radar sweeps, active ledger tasks, recorded owner decisions and audit entries.",
+  "version": "1.0.0",
+  "core": false,
+  "nav": {"label": "Activity", "order": 30, "icon": "pulse"},
+  "panes": [
+    {"id": "activity", "title": "Activity", "kind": "activity", "order": 30}
+  ],
+  "capabilities": ["read"],
+  "settings_schema": []
+}

@@ -1,0 +1,13 @@
+{
+  "name": "studio",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "node scripts/check-registry.mjs",
+    "radar": "node scripts/github-radar.mjs",
+    "radar:json": "node scripts/github-radar.mjs --json",
+    "sitrep": "node scripts/sitrep.mjs",
+    "merge-next": "node scripts/merge-next.mjs",
+    "notify": "node scripts/notify-owner.mjs"
+  }
+}
