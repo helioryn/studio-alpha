@@ -27,6 +27,7 @@
     error: "error",
     unknown: "unknown",
     idle: "idle",
+    resting: "resting",
   };
 
   // Identity colours the backend maps (identity.py) -> CSS classes (no inline styles under CSP).
@@ -35,6 +36,7 @@
     "#c792ea": "violet",
     "#4f8cff": "blue",
     "#3fb6a8": "teal",
+    "#5fd4f4": "cyan",
     "#e879a6": "rose",
     "#f2a93b": "amber",
     "#86d9ae": "sage",
@@ -280,10 +282,71 @@
     return waitingInfo(node, nodes).label;
   }
 
-  // Presentation state adds "waiting" to the five backend states (never mutates the node).
+  // Core roster nodes (backend `roster: true`): the latest session per core agent id, always
+  // included even when older than the window. A roster node that is not foreground (idle/error/
+  // unknown) rests as its own quiet orb on the Floor instead of being bucketed into project hubs.
+  function isRoster(node) {
+    return Boolean(node && typeof node === "object" && node.roster === true);
+  }
+
+  function isRosterResting(node, nodes) {
+    if (!isRoster(node)) return false;
+    if (isForeground(node)) return false;
+    if (isWaiting(node, nodes)) return false;
+    return true;
+  }
+
+  // Last-seen time comes from real timestamps only (`updated_ms`, falling back to `updated_at`).
+  function lastSeenMs(node) {
+    var ts = node && node.timestamps && typeof node.timestamps === "object" ? node.timestamps : null;
+    if (!ts) return null;
+    var ms = Number(ts.updated_ms);
+    if (Number.isFinite(ms) && ms > 0) return ms;
+    var iso = str(ts.updated_at).trim();
+    if (iso) {
+      var parsed = Date.parse(iso);
+      if (!Number.isNaN(parsed)) return parsed;
+    }
+    return null;
+  }
+
+  // Deterministic absolute UTC stamp (no locale dependence in the pure model).
+  function utcStamp(ms) {
+    var n = Number(ms);
+    if (!Number.isFinite(n) || n <= 0) return "";
+    var d = new Date(n);
+    if (Number.isNaN(d.getTime())) return "";
+    return d.toISOString().slice(0, 16).replace("T", " ") + " UTC";
+  }
+
+  // Relative label when a reference "now" is supplied; otherwise the absolute UTC stamp.
+  function relativeTime(ms, nowMs) {
+    var n = Number(ms);
+    if (!Number.isFinite(n) || n <= 0) return "";
+    var now = Number(nowMs);
+    if (!Number.isFinite(now) || now <= 0) return utcStamp(n);
+    var diff = Math.max(0, now - n);
+    var min = Math.round(diff / 60000);
+    if (min < 1) return "just now";
+    if (min < 60) return min + " min ago";
+    var hrs = Math.round(min / 60);
+    if (hrs < 24) return hrs + " h ago";
+    var days = Math.round(hrs / 24);
+    if (days < 7) return days + " d ago";
+    return utcStamp(n).slice(0, 10);
+  }
+
+  function lastSeenLabel(node, nowMs) {
+    var ms = lastSeenMs(node);
+    if (ms === null) return "";
+    return "last seen " + relativeTime(ms, nowMs);
+  }
+
+  // Presentation state adds "waiting" and the roster "resting" state (never mutates the node).
   function presentationState(node, nodes) {
     if (!node) return "unknown";
     if (isWaiting(node, nodes)) return "waiting";
+    if (isRosterResting(node, nodes)) return "resting";
     return str(node.state) || "unknown";
   }
 
@@ -405,6 +468,7 @@
     error: { ring: "solid", pulse: false, badge: "alert" },
     unknown: { ring: "dashed", pulse: false, badge: "dash" },
     idle: { ring: "none", pulse: false, badge: "" },
+    resting: { ring: "hollow", pulse: false, badge: "" },
   };
 
   function stateCue(state) {
@@ -429,8 +493,11 @@
   }
 
   // Full accessible text (also the hover title): name, role, state, project, task, activity.
-  function cardAriaLabel(node, nodes) {
+  // Resting roster nodes also carry roster + last-seen (from real timestamps) so the state is
+  // never carried by colour alone.
+  function cardAriaLabel(node, nodes, opts) {
     if (!node) return "unknown";
+    var options = opts || {};
     var bits = [];
     var name = nodeName(node);
     var role = nodeRole(node);
@@ -438,7 +505,13 @@
     if (role && role !== name) bits.push(role);
     var pstate = presentationState(node, nodes);
     if (pstate === "waiting") bits.push(waitingLabel(node, nodes) || "waiting");
-    else bits.push(stateLabel(node.state));
+    else if (pstate === "resting") {
+      bits.push("resting");
+      if (node.state && node.state !== "idle") bits.push(stateLabel(node.state));
+      bits.push("roster");
+      var seen = lastSeenLabel(node, options.nowMs);
+      if (seen) bits.push(seen);
+    } else bits.push(stateLabel(node.state));
     var ctx = nodeContext(node);
     if (ctx.project) bits.push(ctx.project);
     if (ctx.line) bits.push((ctx.kind === "title" ? "session: " : "") + ctx.line);
@@ -447,16 +520,20 @@
     return bits.join(" — ");
   }
 
-  function cardTitle(node, nodes) {
-    return truncateText(cardAriaLabel(node, nodes), 260);
+  function cardTitle(node, nodes, opts) {
+    return truncateText(cardAriaLabel(node, nodes, opts), 260);
   }
 
   // Icon-only face model (no card chrome, no visible text): the bare agent icon + task rail.
   // Name/role/project/task/state/activity live in ariaLabel/title and the detail sheet.
-  function cardModel(node, nodes) {
+  function cardModel(node, nodes, opts) {
     var pstate = presentationState(node, nodes);
     var winfo = pstate === "waiting" ? waitingInfo(node, nodes) : { waiting: false, count: 0, names: [], label: "" };
-    var stateText = pstate === "waiting" ? (winfo.label || "waiting") : stateLabel(node && node.state);
+    var stateText = pstate === "waiting"
+      ? (winfo.label || "waiting")
+      : pstate === "resting"
+        ? "resting" + (node && node.state && node.state !== "idle" ? " · " + stateLabel(node.state) : "")
+        : stateLabel(node && node.state);
     var shuttle = shuttleModel(node, nodes);
     return {
       id: str(node && node.session_id),
@@ -465,6 +542,8 @@
       stateText: stateText,
       waiting: pstate === "waiting",
       waitingCount: winfo.count,
+      resting: pstate === "resting",
+      roster: isRoster(node),
       cue: stateCue(pstate),
       shuttle: shuttle,
       iconPos: shuttle.mode === "rest" ? 0 : shuttle.pos,
@@ -474,8 +553,8 @@
       // The card/lane container itself never moves or shows text or borders.
       bob: false,
       visibleText: "",
-      ariaLabel: cardAriaLabel(node, nodes),
-      title: cardTitle(node, nodes),
+      ariaLabel: cardAriaLabel(node, nodes, opts),
+      title: cardTitle(node, nodes, opts),
     };
   }
 
@@ -594,6 +673,13 @@
     var groups = (vm && Array.isArray(vm.groups)) ? vm.groups : [];
     var labels = {};
     groups.forEach(function (group) { labels[group.label] = true; });
+    // Resting roster reps are resting sessions too: their projects still count in the pill
+    // exactly as they did when they were grouped in hubs.
+    var resting = (vm && Array.isArray(vm.resting)) ? vm.resting : [];
+    resting.forEach(function (node) {
+      var label = projectLabel(node);
+      if (label) labels[label] = true;
+    });
     var projectCount = Object.keys(labels).length;
     if (counts.total) {
       pills.push(["total", counts.total + " " + plural(counts.total, "session")]);
@@ -965,7 +1051,7 @@
   }
 
   function isClusterBucket(node) {
-    return node && !isForeground(node);
+    return node && !isForeground(node) && !isRoster(node);
   }
 
   function bucketFor(node) {
@@ -1051,6 +1137,7 @@
     var nodes = (state && state.nodes) || {};
     var ids = Object.keys(nodes);
     var live = [];
+    var resting = [];
     var idleBuckets = {};
     var parentRefs = {};
     var waitingMap = {};
@@ -1070,6 +1157,9 @@
       var node = nodes[id];
       if (isForeground(node)) {
         live.push(node);
+      } else if (isRosterResting(node, nodes)) {
+        // Roster reps (Chief etc.) keep their own quiet resting orb — never buried in a hub.
+        resting.push(node);
       } else if (parentRefs[id]) {
         context.push(node);
       } else {
@@ -1092,11 +1182,22 @@
       if (ub !== ua) return ub - ua;
       return nodeName(a).localeCompare(nodeName(b)) || str(a.session_id).localeCompare(str(b.session_id));
     }
+    // Roster rest order is stable by role name (Chief first), then real updated time.
+    function rosterOrder(a, b) {
+      var sa = STATE_ORDER[a.state] === undefined ? 9 : STATE_ORDER[a.state];
+      var sb = STATE_ORDER[b.state] === undefined ? 9 : STATE_ORDER[b.state];
+      if (sa !== sb) return sa - sb;
+      var byName = nodeName(a).localeCompare(nodeName(b));
+      if (byName !== 0) return byName;
+      return str(a.session_id).localeCompare(str(b.session_id));
+    }
     live.sort(order);
     context.sort(order);
+    resting.sort(rosterOrder);
     var graphNodeIds = {};
     live.forEach(function (n) { graphNodeIds[n.session_id] = true; });
     context.forEach(function (n) { graphNodeIds[n.session_id] = true; });
+    resting.forEach(function (n) { graphNodeIds[n.session_id] = true; });
 
     var groups = Object.keys(idleBuckets).map(function (key) {
       var group = idleBuckets[key];
@@ -1114,7 +1215,7 @@
     });
 
     var edges = [];
-    live.concat(context).forEach(function (node) {
+    live.concat(context, resting).forEach(function (node) {
       var pid = node.parent_id;
       if (!pid || !graphNodeIds[pid] || !nodes[pid]) return;
       var parent = nodes[pid];
@@ -1132,13 +1233,15 @@
       counts[st] += 1;
     });
 
-    var graphNodes = live.map(function (n) { return { node: n, context: false }; })
-      .concat(context.map(function (n) { return { node: n, context: true }; }));
+    var graphNodes = live.map(function (n) { return { node: n, context: false, resting: false }; })
+      .concat(context.map(function (n) { return { node: n, context: true, resting: false }; }))
+      .concat(resting.map(function (n) { return { node: n, context: false, resting: true }; }));
 
     return {
       graphNodes: graphNodes,
       live: live,
       context: context,
+      resting: resting,
       groups: groups,
       edges: edges,
       counts: counts,
@@ -1147,15 +1250,56 @@
     };
   }
 
+  // Structural graph signature used by the panel to decide whether to rebuild the stage.
+  // Live nodes update their title/aria/shuttle in place (updateRefActivity), so their moving
+  // updated_ms must NOT force a full graph rebuild; resting roster entries keep updated_ms
+  // because their quiet last-seen/time is part of the structural resting orb treatment.
+  function structureSignature(model, mode, vm) {
+    if (!model) return "";
+    var nodes = model.nodes || {};
+    var graphNodes = (vm && vm.graphNodes) || [];
+    var groups = (vm && vm.groups) || [];
+    var edges = (vm && vm.edges) || [];
+    return JSON.stringify({
+      mode: mode,
+      available: model.available,
+      status: model.status,
+      stale: model.stale,
+      nodes: graphNodes.map(function (entry) {
+        var n = entry.node;
+        var act = activityView(n);
+        var ctx = nodeContext(n);
+        var pstate = presentationState(n, nodes);
+        var wait = pstate === "waiting" ? waitingLabel(n, nodes) : "";
+        var shuttle = shuttleMode(n, nodes);
+        return [
+          n.session_id, entry.context ? 1 : 0, entry.resting ? 1 : 0, pstate, wait, n.active ? 1 : 0,
+          n.roster ? 1 : 0, n.name, n.role, n.title, n.icon, n.colour, ctx.project, ctx.projectNote, ctx.line,
+          ctx.kind, n.parent_id, act.kind, act.starting ? 1 : 0,
+          n.activity ? (n.activity.tool_status || "") : "", n.activity_error ? 1 : 0, n.activity_skipped ? 1 : 0,
+          entry.resting && n.timestamps ? n.timestamps.updated_ms : 0, shuttle,
+        ];
+      }),
+      groups: groups.map(function (g) { return [g.key, g.label, g.bucket, g.count]; }),
+      edges: edges.map(function (e) { return [e.from, e.to, e.active ? 1 : 0]; }),
+    });
+  }
+
   // --- deterministic graph layout ------------------------------------------
 
   // Bare icon lanes (icon travels along its task rail inside this box; no card chrome).
   var POD_W = 140;
   var POD_H = 78;
+  var ROSTER_W = 92;
+  var ROSTER_H = 86;
+  var ROSTER_GAP = 12;
+  var ROSTER_MAX_COLS = 8;
+  var ROSTER_HEAD = 20;
   var HUB_W = 232;
   var HUB_H = 88;
   var POD_GAP = 26;
   var HUB_GAP = 16;
+  var SECTION_GAP = 34;
   var PAD = 24;
 
   function rectEdge(cx, cy, w, h, tx, ty) {
@@ -1174,11 +1318,23 @@
     var graphNodes = (model && model.graphNodes) || [];
     var groups = (model && model.groups) || [];
     var edgesModel = (model && model.edges) || [];
-    var liveCount = graphNodes.length;
+    var mainNodes = [];
+    var rosterNodes = [];
+    graphNodes.forEach(function (entry) {
+      if (entry && entry.resting) rosterNodes.push(entry);
+      else mainNodes.push(entry);
+    });
+    var liveCount = mainNodes.length;
     var cols = liveCount <= 1 ? 1 : liveCount <= 4 ? 2 : liveCount <= 9 ? 3 : liveCount <= 14 ? 4 : 5;
     var rows = liveCount ? Math.ceil(liveCount / cols) : 0;
     var gridW = liveCount ? cols * POD_W + (cols - 1) * POD_GAP : 0;
     var gridH = liveCount ? rows * POD_H + (rows - 1) * POD_GAP : 0;
+
+    var rosterCount = rosterNodes.length;
+    var rosterCols = rosterCount ? Math.min(ROSTER_MAX_COLS, rosterCount) : 0;
+    var rosterRows = rosterCount ? Math.ceil(rosterCount / rosterCols) : 0;
+    var rosterGridW = rosterCount ? rosterCols * ROSTER_W + (rosterCols - 1) * ROSTER_GAP : 0;
+    var rosterGridH = rosterCount ? rosterRows * ROSTER_H + (rosterRows - 1) * ROSTER_GAP : 0;
 
     var hubCount = groups.length;
     var hubCols = hubCount ? Math.min(4, hubCount) : 0;
@@ -1186,20 +1342,34 @@
     var hubGridW = hubCount ? hubCols * HUB_W + (hubCols - 1) * HUB_GAP : 0;
     var hubGridH = hubCount ? hubRows * HUB_H + (hubRows - 1) * HUB_GAP : 0;
 
-    var width = Math.max(640, gridW, hubGridW) + PAD * 2;
-    var gapBetween = liveCount && hubCount ? 42 : 0;
-    var height = PAD + gridH + gapBetween + hubGridH + PAD;
-    if (!liveCount && !hubCount) height = 260;
+    var width = Math.max(640, gridW, rosterGridW, hubGridW) + PAD * 2;
+
+    // Vertical stack: main pods, then a quiet resting-roster band, then project hubs.
+    var cursorY = PAD;
+    var mainTop = cursorY;
+    if (liveCount) cursorY += gridH;
+    var rosterLabelY = 0;
+    var rosterTop = 0;
+    if (rosterCount) {
+      if (liveCount) cursorY += SECTION_GAP;
+      rosterLabelY = cursorY + 10;
+      rosterTop = cursorY + ROSTER_HEAD;
+      cursorY = rosterTop + rosterGridH;
+    }
+    if (hubCount && (liveCount || rosterCount)) cursorY += SECTION_GAP;
+    var hubTop = cursorY;
+    if (hubCount) cursorY += hubGridH;
+    var height = liveCount || rosterCount || hubCount ? cursorY + PAD : 260;
     width = Math.round(width);
     height = Math.round(height);
 
     var nodePositions = {};
     var liveOffsetX = Math.round((width - gridW) / 2);
-    graphNodes.forEach(function (entry, index) {
+    mainNodes.forEach(function (entry, index) {
       var row = Math.floor(index / cols);
       var col = index % cols;
       var x = liveOffsetX + col * (POD_W + POD_GAP);
-      var y = PAD + row * (POD_H + POD_GAP);
+      var y = mainTop + row * (POD_H + POD_GAP);
       nodePositions[entry.node.session_id] = {
         id: entry.node.session_id,
         x: x,
@@ -1211,9 +1381,29 @@
       };
     });
 
+    var rosterOffsetX = Math.round((width - rosterGridW) / 2);
+    rosterNodes.forEach(function (entry, index) {
+      var row = Math.floor(index / rosterCols);
+      var col = index % rosterCols;
+      var x = rosterOffsetX + col * (ROSTER_W + ROSTER_GAP);
+      var y = rosterTop + row * (ROSTER_H + ROSTER_GAP);
+      nodePositions[entry.node.session_id] = {
+        id: entry.node.session_id,
+        x: x,
+        y: y,
+        width: ROSTER_W,
+        height: ROSTER_H,
+        cx: x + ROSTER_W / 2,
+        cy: y + ROSTER_H / 2,
+      };
+    });
+
+    var rosterLabel = rosterCount
+      ? { x: rosterOffsetX, y: rosterLabelY, width: rosterGridW }
+      : null;
+
     var hubPositions = [];
     var hubOffsetX = Math.round((width - hubGridW) / 2);
-    var hubTop = PAD + gridH + gapBetween;
     groups.forEach(function (group, index) {
       var row = Math.floor(index / hubCols);
       var col = index % hubCols;
@@ -1268,9 +1458,10 @@
       width: width,
       height: height,
       nodes: nodePositions,
+      rosterLabel: rosterLabel,
       hubs: hubPositions,
       edges: edges,
-      empty: !liveCount && !hubCount,
+      empty: !liveCount && !rosterCount && !hubCount,
     };
   }
 
@@ -1419,12 +1610,19 @@
     projectMatchNote: projectMatchNote,
     summaryPills: summaryPills,
     isForeground: isForeground,
+    isRoster: isRoster,
+    isRosterResting: isRosterResting,
+    lastSeenMs: lastSeenMs,
+    utcStamp: utcStamp,
+    relativeTime: relativeTime,
+    lastSeenLabel: lastSeenLabel,
     isClusterBucket: isClusterBucket,
     bucketFor: bucketFor,
     bucketLabel: bucketLabel,
     activityView: activityView,
     podActivityView: podActivityView,
     visualModel: visualModel,
+    structureSignature: structureSignature,
     layoutFloor: layoutFloor,
     fieldDots: fieldDots,
     statusSummary: statusSummary,

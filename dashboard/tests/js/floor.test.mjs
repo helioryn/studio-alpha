@@ -83,6 +83,34 @@ function idleAgent(overrides = {}) {
   );
 }
 
+function rosterAgent(overrides = {}) {
+  return idleAgent(
+    Object.assign(
+      {
+        id: "chief",
+        session_id: "chief",
+        title: "Chief — Studio coordination",
+        agent: "chief",
+        name: "Chief",
+        role: "Coordinator",
+        icon: "compass",
+        colour: "#3fb6a8",
+        roster: true,
+        project: { id: "studio", label: "Studio", matched: false, source: "path-fallback" },
+        task: { id: "T-20261223-901", title: "Chief coordination session", status: "in progress", source: "task" },
+        timestamps: {
+          created_at: "2026-12-22T18:00:00Z",
+          updated_at: "2026-12-22T20:34:00Z",
+          busy_at: null,
+          idle_at: "2026-12-22T20:34:00Z",
+          updated_ms: Date.parse("2026-12-22T20:34:00Z"),
+        },
+      },
+      overrides
+    )
+  );
+}
+
 function snapshot(agents, extra = {}) {
   return Object.assign(
     {
@@ -513,6 +541,14 @@ test("colourKey maps identity colours to CSS classes and falls back to stone", (
   assert.equal(F.colourKey("#ff8a4c"), "ember");
   assert.equal(F.colourKey("#4F8CFF"), "blue");
   assert.equal(F.colourKey("#86d9ae"), "sage");
+  // Viz identity cyan is its own class (not stone and not Webmaster's teal).
+  assert.equal(F.colourKey("#5fd4f4"), "cyan");
+  assert.equal(F.colourKey("#5FD4F4"), "cyan");
+  assert.equal(F.colourKey("#3fb6a8"), "teal");
+  assert.notEqual(F.colourKey("#5fd4f4"), "stone");
+  assert.notEqual(F.colourKey("#5fd4f4"), "teal");
+  const viz = rosterAgent({ session_id: "viz", name: "Viz", role: "Viz", icon: "bot", colour: "#5fd4f4" });
+  assert.equal(F.cardModel(viz, { viz }).colour, "cyan");
   assert.equal(F.colourKey("#123456"), "stone");
   assert.equal(F.colourKey(null), "stone");
 });
@@ -1067,6 +1103,247 @@ test("summaryPills are minimal and honest when nothing is live", () => {
   assert.deepEqual(pills, ["3 sessions", "1 error", "2 idle"]);
   const zero = F.applySnapshot(null, snapshot([]));
   assert.deepEqual(F.summaryPills(F.visualModel(zero), zero), []);
+});
+
+// --- T-173: core roster always visible as distinct resting orbs -----------------
+
+test("roster resting node keeps its own quiet orb, never buried in idle hubs", () => {
+  const state = F.applySnapshot(null, snapshot([
+    rosterAgent({ session_id: "chief", name: "Chief" }),
+    idleAgent({ session_id: "hub1", name: "Demo", location: { directory: "~/Projects/Demo", project: { id: "demo", label: "Demo", matched: true } } }),
+    idleAgent({ session_id: "hub2", name: "Lab", location: { directory: "~/Projects/Lab", project: { id: null, label: "Lab", matched: false } } }),
+    agent({ session_id: "eng", name: "Engineer", role: "Engineer", agent: "engineer", state: "working", active: true, roster: true, colour: "#4f8cff" }),
+    agent({ session_id: "rev", name: "Reviewer", role: "Reviewer", agent: "reviewer", state: "blocked", active: true, roster: true }),
+  ]));
+  const vm = F.visualModel(state);
+  assert.deepEqual(vm.live.map((n) => n.session_id).sort(), ["eng", "rev"]);
+  assert.deepEqual(vm.resting.map((n) => n.session_id), ["chief"]);
+  assert.deepEqual(
+    vm.graphNodes.map((e) => [e.node.session_id, e.resting, e.context]),
+    [["eng", false, false], ["rev", false, false], ["chief", true, false]]
+  );
+  // Non-roster idle sessions still cluster by project; the roster rep is not in any hub.
+  assert.equal(vm.groups.length, 2);
+  assert.equal(vm.groups.every((g) => g.bucket === "idle"), true);
+  assert.equal(vm.groups.some((g) => g.nodes.some((n) => n.session_id === "chief")), false);
+  assert.equal(vm.groups.reduce((sum, g) => sum + g.count, 0), 2);
+  assert.deepEqual(vm.groups.map((g) => g.label).sort(), ["Demo", "Lab"]);
+  // Counts stay honest: roster idle/working/blocked count exactly once.
+  assert.equal(vm.counts.total, 5);
+  assert.equal(vm.counts.working, 1);
+  assert.equal(vm.counts.blocked, 1);
+  assert.equal(vm.counts.idle, 3);
+  const pills = F.summaryPills(vm, state).map((p) => p[1]);
+  assert.deepEqual(pills, ["1 working", "1 blocked", "3 idle", "5 sessions", "3 projects"]);
+  assert.equal(F.isRoster(state.nodes.chief), true);
+  assert.equal(F.isRoster(state.nodes.hub1), false);
+  assert.equal(F.isRosterResting(state.nodes.chief, state.nodes), true);
+  assert.equal(F.isRosterResting(state.nodes.eng, state.nodes), false);
+  assert.equal(F.isForeground(state.nodes.eng), true);
+  assert.equal(F.presentationState(state.nodes.chief, state.nodes), "resting");
+  assert.equal(F.presentationState(state.nodes.eng, state.nodes), "working");
+
+  const nowMs = Date.parse("2026-12-24T08:34:00Z");
+  const card = F.cardModel(state.nodes.chief, state.nodes, { nowMs });
+  assert.equal(card.state, "resting");
+  assert.equal(card.stateText, "resting");
+  assert.equal(card.resting, true);
+  assert.equal(card.roster, true);
+  assert.equal(card.cue.ring, "hollow");
+  assert.equal(card.cue.pulse, false);
+  assert.equal(card.cue.badge, "");
+  assert.equal(card.shuttle.mode, "rest");
+  assert.equal(card.iconBob, false);
+  assert.match(card.ariaLabel, /Chief — Coordinator/);
+  assert.match(card.ariaLabel, /resting/);
+  assert.match(card.ariaLabel, /roster/);
+  assert.match(card.ariaLabel, /last seen 2 d ago/);
+  assert.match(card.ariaLabel, /Studio/);
+  assert.match(card.ariaLabel, /T-20261223-901/);
+  assert.match(card.title, /Chief/);
+  // Without a reference now the pure model uses a deterministic absolute UTC stamp.
+  const absCard = F.cardModel(state.nodes.chief, state.nodes);
+  assert.match(absCard.ariaLabel, /last seen 2026-12-22 20:34 UTC/);
+  assert.deepEqual(F.stateCue("resting"), { ring: "hollow", pulse: false, badge: "" });
+  assert.equal(F.stateLabel("resting"), "resting");
+});
+
+test("roster working/waiting behave as foreground/waiting; resting roster edges stay without flow", () => {
+  // Roster idle with a working child is waiting (context), not resting.
+  const waitingState = F.applySnapshot(null, snapshot([
+    rosterAgent({ session_id: "chief" }),
+    agent({ session_id: "eng", name: "Engineer", roster: true, parent_id: "chief", state: "working", active: true }),
+  ]));
+  const wvm = F.visualModel(waitingState);
+  assert.equal(wvm.resting.length, 0);
+  assert.deepEqual(wvm.context.map((n) => n.session_id), ["chief"]);
+  assert.equal(F.presentationState(waitingState.nodes.chief, waitingState.nodes), "waiting");
+  assert.equal(wvm.counts.waiting, 1);
+  assert.deepEqual(wvm.edges, [{ from: "chief", to: "eng", active: true }]);
+
+  // Working parent -> resting roster child: edge is kept as a static target (no flow).
+  const edgeState = F.applySnapshot(null, snapshot([
+    agent({ session_id: "eng", name: "Engineer", roster: true, state: "working", active: true }),
+    rosterAgent({ session_id: "chief", parent_id: "eng" }),
+  ]));
+  const evm = F.visualModel(edgeState);
+  assert.deepEqual(evm.resting.map((n) => n.session_id), ["chief"]);
+  assert.deepEqual(evm.edges, [{ from: "eng", to: "chief", active: false }]);
+  assert.equal(evm.edges[0].active, false);
+  // Both graph nodes are laid out; the resting node gets a roster-band cell below the main pod.
+  const layout = F.layoutFloor(evm);
+  assert.ok(layout.nodes.eng && layout.nodes.chief);
+  assert.ok(layout.nodes.chief.y > layout.nodes.eng.y);
+  assert.ok(layout.rosterLabel);
+  assert.equal(layout.empty, false);
+
+  // Inactive errored/unknown roster reps rest quietly but stay counted in the error/unknown pills.
+  const errState = F.applySnapshot(null, snapshot([
+    rosterAgent({ session_id: "chief", state: "error", active: false, outcome: "failed", activity: null }),
+    rosterAgent({ session_id: "viz", name: "Viz", role: "Viz", agent: "viz", state: "unknown", active: false, icon: "palette", colour: "#e879a6" }),
+  ]));
+  const errVm = F.visualModel(errState);
+  assert.deepEqual(errVm.resting.map((n) => n.session_id).sort(), ["chief", "viz"]);
+  assert.equal(errVm.groups.length, 0);
+  assert.equal(errVm.counts.error, 1);
+  assert.equal(errVm.counts.unknown, 1);
+  const errCard = F.cardModel(errState.nodes.chief, errState.nodes);
+  assert.equal(errCard.state, "resting");
+  assert.equal(errCard.stateText, "resting · error");
+  assert.match(errCard.ariaLabel, /resting — error — roster/);
+});
+
+test("calm state keeps roster resting orbs; zero sessions invent nothing", () => {
+  const calmState = F.applySnapshot(null, snapshot([
+    rosterAgent({ session_id: "chief", name: "Chief" }),
+    rosterAgent({ session_id: "radar", name: "Radar", role: "Radar", agent: "radar", icon: "radar", colour: "#f2a93b" }),
+  ]));
+  const vm = F.visualModel(calmState);
+  assert.equal(vm.live.length, 0);
+  assert.deepEqual(vm.resting.map((n) => n.name), ["Chief", "Radar"]);
+  assert.equal(vm.groups.length, 0);
+  const empty = F.floorEmptyModel(calmState, vm);
+  assert.equal(empty.calm, true);
+  assert.equal(empty.total, 2);
+  assert.equal(empty.idle, 2);
+  assert.equal(empty.title, "No agents running at this time.");
+  assert.equal(empty.countsLine, "2 sessions · 2 idle");
+  const pills = F.summaryPills(vm, calmState).map((p) => p[1]);
+  assert.deepEqual(pills, ["2 sessions", "2 idle"]);
+
+  // Calm + non-roster idle sessions: roster orb stays visible, other sessions stay grouped.
+  const mixed = F.applySnapshot(null, snapshot([
+    rosterAgent({ session_id: "chief" }),
+    idleAgent({ session_id: "hub", name: "Demo", location: { directory: "~/Projects/Demo", project: { id: "demo", label: "Demo", matched: true } } }),
+  ]));
+  const mvm = F.visualModel(mixed);
+  assert.deepEqual(mvm.resting.map((n) => n.session_id), ["chief"]);
+  assert.equal(mvm.groups.length, 1);
+  assert.equal(mvm.groups[0].count, 1);
+  assert.equal(F.floorEmptyModel(mixed, mvm).calm, true);
+  assert.deepEqual(F.summaryPills(mvm, mixed).map((p) => p[1]), ["2 sessions", "2 idle"]);
+
+  // Zero-session install: calm card only, no resting roster nodes invented.
+  const zero = F.applySnapshot(null, snapshot([]));
+  const zvm = F.visualModel(zero);
+  assert.equal(zvm.resting.length, 0);
+  assert.equal(zvm.graphNodes.length, 0);
+  const zempty = F.floorEmptyModel(zero, zvm);
+  assert.equal(zempty.calm, true);
+  assert.equal(zempty.total, 0);
+  assert.equal(zempty.countsLine, "");
+  assert.equal(F.layoutFloor(zvm).empty, true);
+});
+
+test("layoutFloor places the resting roster band without overlap and keeps hubs in bounds", () => {
+  const state = F.applySnapshot(null, snapshot([
+    agent({ session_id: "eng", name: "Engineer", roster: true, state: "working", active: true }),
+    rosterAgent({ session_id: "chief" }),
+    idleAgent({ session_id: "hub1", name: "Demo", location: { directory: "~/Projects/Demo", project: { id: "demo", label: "Demo", matched: true } } }),
+    idleAgent({ session_id: "hub2", name: "Lab", location: { directory: "~/Projects/Lab", project: { id: null, label: "Lab", matched: false } } }),
+  ]));
+  const layout = F.layoutFloor(F.visualModel(state));
+  assert.deepEqual(Object.keys(layout.nodes).sort(), ["chief", "eng"]);
+  assert.ok(layout.rosterLabel);
+  assert.equal(layout.hubs.length, 2);
+  const boxes = [];
+  Object.keys(layout.nodes).forEach((id) => {
+    const pos = layout.nodes[id];
+    assert.ok(pos.x >= 0 && pos.y >= 0, "node in bounds");
+    assert.ok(pos.x + pos.width <= layout.width, "node x in stage");
+    assert.ok(pos.y + pos.height <= layout.height, "node y in stage");
+    boxes.push(pos);
+  });
+  layout.hubs.forEach((hub) => {
+    assert.ok(hub.x >= 0 && hub.x + hub.width <= layout.width);
+    assert.ok(hub.y >= 0 && hub.y + hub.height <= layout.height);
+    boxes.push(hub);
+  });
+  for (let i = 0; i < boxes.length; i++) {
+    for (let j = i + 1; j < boxes.length; j++) {
+      const a = boxes[i];
+      const b = boxes[j];
+      const overlap = a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+      assert.equal(overlap, false, "boxes must not overlap");
+    }
+  }
+});
+
+test("structureSignature skips live updated_ms churn but keeps resting roster time", () => {
+  const live = (updatedMs, extra = {}) => agent(Object.assign({
+    session_id: "eng", name: "Engineer", role: "Engineer", roster: true, state: "working", active: true,
+    timestamps: {
+      created_at: "2026-12-24T07:00:00Z",
+      updated_at: new Date(updatedMs).toISOString(),
+      busy_at: "2026-12-24T07:00:00Z",
+      idle_at: null,
+      updated_ms: updatedMs,
+    },
+  }, extra));
+  const resting = (updatedMs) => rosterAgent({
+    session_id: "chief",
+    timestamps: {
+      created_at: "2026-12-22T18:00:00Z",
+      updated_at: new Date(updatedMs).toISOString(),
+      busy_at: null,
+      idle_at: new Date(updatedMs).toISOString(),
+      updated_ms: updatedMs,
+    },
+  });
+  const stateA = F.applySnapshot(null, snapshot([live(1000), resting(500)]));
+  const stateB = F.applySnapshot(null, snapshot([live(9000), resting(500)]));
+  const sigA = F.structureSignature(stateA, "graph", F.visualModel(stateA));
+  const sigB = F.structureSignature(stateB, "graph", F.visualModel(stateB));
+  // Live timestamps advance on every activity update: the graph structure must not rebuild.
+  assert.equal(sigA, sigB);
+  // A resting roster entry's timestamp is structural (quiet time/last-seen): still changes.
+  const stateC = F.applySnapshot(null, snapshot([live(9000), resting(8000)]));
+  assert.notEqual(sigA, F.structureSignature(stateC, "graph", F.visualModel(stateC)));
+  // Real state changes still rebuild.
+  const stateD = F.applySnapshot(null, snapshot([live(9000, { state: "blocked" }), resting(500)]));
+  assert.notEqual(sigA, F.structureSignature(stateD, "graph", F.visualModel(stateD)));
+  assert.equal(F.structureSignature(null, "graph", null), "");
+});
+
+test("roster last-seen helpers read real timestamps only", () => {
+  const node = rosterAgent({ session_id: "chief" });
+  const ms = F.lastSeenMs(node);
+  assert.equal(ms, Date.parse("2026-12-22T20:34:00Z"));
+  assert.equal(F.utcStamp(ms), "2026-12-22 20:34 UTC");
+  assert.equal(F.relativeTime(ms, ms + 20 * 1000), "just now");
+  assert.equal(F.relativeTime(ms, ms + 12 * 60 * 1000), "12 min ago");
+  assert.equal(F.relativeTime(ms, ms + 3 * 3600 * 1000), "3 h ago");
+  assert.equal(F.relativeTime(ms, ms + 2 * 86400 * 1000), "2 d ago");
+  assert.equal(F.relativeTime(ms, ms + 30 * 86400 * 1000), "2026-12-22");
+  assert.equal(F.relativeTime(ms), "2026-12-22 20:34 UTC");
+  assert.equal(F.lastSeenLabel(node, ms + 3600 * 1000), "last seen 1 h ago");
+  // Falls back to updated_at when updated_ms is absent; nothing invented when both are absent.
+  const isoOnly = rosterAgent({ session_id: "iso", timestamps: { updated_at: "2026-12-22T20:34:00Z" } });
+  assert.equal(F.lastSeenMs(isoOnly), Date.parse("2026-12-22T20:34:00Z"));
+  const none = rosterAgent({ session_id: "none", timestamps: {} });
+  assert.equal(F.lastSeenMs(none), null);
+  assert.equal(F.lastSeenLabel(none), "");
+  assert.equal(F.cardModel(none, { none }).ariaLabel.includes("last seen"), false);
 });
 
 test("focus key and project-match note helpers stay honest", () => {

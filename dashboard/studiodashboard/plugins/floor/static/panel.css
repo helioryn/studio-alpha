@@ -142,6 +142,8 @@
 .floor-state[data-state="error"] { color: #ffb1a6; }
 .floor-state[data-state="unknown"] { color: var(--floor-unknown); }
 .floor-state[data-state="idle"] { color: var(--floor-idle); }
+.floor-state[data-state="resting"] { color: var(--floor-idle); }
+.floor-state[data-state="resting"] .floor-state-dot { width: 8px; height: 8px; background: transparent; border: 1.5px solid currentColor; opacity: 0.8; }
 
 /* task ids (detail sheet) */
 .floor-task-id {
@@ -248,14 +250,15 @@
   background: var(--ink-800);
   color: var(--floor-col-stone);
 }
-.floor-orb[data-colour="ember"] { color: var(--floor-col-ember); }
-.floor-orb[data-colour="violet"] { color: var(--floor-col-violet); }
-.floor-orb[data-colour="blue"] { color: var(--floor-col-blue); }
-.floor-orb[data-colour="teal"] { color: var(--floor-col-teal); }
-.floor-orb[data-colour="rose"] { color: var(--floor-col-rose); }
-.floor-orb[data-colour="amber"] { color: var(--floor-col-amber); }
-.floor-orb[data-colour="sage"] { color: var(--floor-col-sage); }
-.floor-orb[data-colour="stone"] { color: var(--floor-col-stone); }
+.floor-orb[data-colour="ember"] { color: var(--floor-col-ember); --floor-orb-ring: var(--floor-col-ember-ring); }
+.floor-orb[data-colour="violet"] { color: var(--floor-col-violet); --floor-orb-ring: var(--floor-col-violet-ring); }
+.floor-orb[data-colour="blue"] { color: var(--floor-col-blue); --floor-orb-ring: var(--floor-col-blue-ring); }
+.floor-orb[data-colour="teal"] { color: var(--floor-col-teal); --floor-orb-ring: var(--floor-col-teal-ring); }
+.floor-orb[data-colour="cyan"] { color: var(--floor-col-cyan); --floor-orb-ring: var(--floor-col-cyan-ring); }
+.floor-orb[data-colour="rose"] { color: var(--floor-col-rose); --floor-orb-ring: var(--floor-col-rose-ring); }
+.floor-orb[data-colour="amber"] { color: var(--floor-col-amber); --floor-orb-ring: var(--floor-col-amber-ring); }
+.floor-orb[data-colour="sage"] { color: var(--floor-col-sage); --floor-orb-ring: var(--floor-col-sage-ring); }
+.floor-orb[data-colour="stone"] { color: var(--floor-col-stone); --floor-orb-ring: var(--floor-col-stone-ring); }
 .floor-orb[data-state="idle"] { opacity: 0.75; }
 .floor-orb[data-state="idle"] .floor-orb-pulse { display: none; }
 .floor-orb[data-state="working"] { border-color: var(--floor-node-line-hot); box-shadow: 0 0 0 3px rgba(242, 169, 59, 0.12), 0 0 20px var(--floor-halo); }
@@ -264,9 +267,19 @@
 .floor-orb[data-state="blocked"] { border-color: rgba(195, 174, 244, 0.7); box-shadow: 0 0 0 3px rgba(185, 162, 240, 0.14); }
 .floor-orb[data-state="error"] { border-color: rgba(255, 128, 112, 0.75); box-shadow: 0 0 0 3px rgba(255, 128, 112, 0.14); }
 .floor-orb[data-state="unknown"] { border-style: dashed; border-color: var(--floor-unknown); }
-/* shape cue rings (never colour-only): dashed = waiting/unknown, double = blocked */
+/* Resting roster orb: quiet 2px hollow identity-colour ring, dim icon, no glow, no pulse. */
+.floor-orb[data-state="resting"] {
+  background: var(--ink-900);
+  border: 2px solid var(--floor-orb-ring, var(--line));
+  box-shadow: none;
+  opacity: 1;
+}
+.floor-orb[data-state="resting"] .floor-orb-pulse { display: none; }
+.floor-orb[data-state="resting"] .icon { opacity: 0.82; }
+/* shape cue rings (never colour-only): dashed = waiting/unknown, double = blocked, hollow = resting */
 .floor-orb[data-ring="dashed"] { border-style: dashed; }
 .floor-orb[data-ring="double"] { box-shadow: 0 0 0 2px var(--ink-900), 0 0 0 3.5px rgba(195, 174, 244, 0.7); }
+.floor-orb[data-ring="hollow"] { border-style: solid; border-width: 2px; box-shadow: none; }
 .floor-orb-badge {
   position: absolute;
   right: -5px;
@@ -387,6 +400,73 @@
 .floor-hub-count { font-size: var(--fs-xs); color: var(--muted); white-space: nowrap; }
 .floor-hub > .icon:last-child { color: var(--dim); flex: none; }
 
+/* --- resting roster band / strip (graph, list, calm) --------------------
+   Core roster reps (Chief etc.) keep a quiet hollow-ring orb and a name caption; never a hub. */
+.floor-roster-heading {
+  fill: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+}
+.floor-roster {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 11px 12px 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r-lg);
+  background: linear-gradient(180deg, rgba(19, 23, 27, 0.72), rgba(11, 14, 16, 0.88));
+}
+.floor-roster-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 0 4px; }
+.floor-roster-title {
+  margin: 0;
+  font: 600 var(--fs-2xs)/1.3 var(--font-mono);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.floor-roster-count { flex: none; font-size: var(--fs-2xs); color: var(--dim); white-space: nowrap; }
+.floor-roster-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.floor-roster-btn {
+  appearance: none;
+  flex: 0 0 auto;
+  min-width: 74px;
+  min-height: var(--touch);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 6px 4px;
+  border: 1px solid transparent;
+  border-radius: var(--r-md);
+  background: transparent;
+  color: var(--text-2);
+  text-align: center;
+  font: inherit;
+  cursor: pointer;
+  transition: border-color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out);
+}
+.floor-roster-btn:hover { border-color: var(--line-soft); background: rgba(19, 23, 27, 0.75); }
+.floor-roster-btn:hover .floor-roster-orb,
+.floor-roster-btn:focus-visible .floor-roster-orb { border-color: var(--amber-bright); }
+.floor-roster-btn:focus-visible { outline: 2px solid var(--amber-bright); outline-offset: 1px; }
+.floor-graph-svg foreignObject .floor-roster-btn { width: 100%; height: 100%; }
+.floor-orb.floor-roster-orb { width: 36px; height: 36px; }
+.floor-roster-name {
+  max-width: 82px;
+  font-size: var(--fs-2xs);
+  font-weight: 600;
+  line-height: 1.2;
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.floor-calm-view { display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; }
+
 /* --- list view (phone + desktop list toggle) --------------------------- */
 .floor-list { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .floor-resting { display: flex; flex-direction: column; gap: 8px; margin-top: 6px; }
@@ -466,6 +546,14 @@
 .floor-sheet-ident-copy { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .floor-sheet-name { font-weight: 700; color: var(--text); font-size: var(--fs-base); overflow-wrap: anywhere; }
 .floor-sheet-sub { color: var(--muted); font-size: var(--fs-xs); overflow-wrap: anywhere; }
+.floor-sheet-roster { color: var(--text-2); }
+.floor-sheet-subhead {
+  margin: 4px 0 0;
+  font: 600 var(--fs-2xs)/1.2 var(--font-mono);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
 .floor-sheet-state { font-size: var(--fs-xs); align-self: flex-start; }
 .floor-sheet-activity-box {
   display: flex;
@@ -952,7 +1040,7 @@
   .floor-lane { min-height: 72px; }
   .floor-shuttle { height: 54px; }
   /* Tasks rail: compact section below the stage, collapsed to a one-line summary by default. */
-  .floor-workspace { display: flex; flex-direction: column; gap: var(--sp-3); }
+  .floor-workspace { display: flex; flex-direction: column; align-items: stretch; gap: var(--sp-3); }
   .floor-rail { position: static; width: 100%; max-height: none; }
   .floor-rail-body { overflow: visible; }
   .floor-rail[data-mode="phone"] .floor-rail-head { padding: 3px 6px 3px var(--sp-3); border-bottom: 1px solid var(--line-soft); }
@@ -974,7 +1062,8 @@
   .floor-cursor,
   .floor-task-item,
   .floor-rail-toggle,
-  .floor-rail-toggle-chev .icon {
+  .floor-rail-toggle-chev .icon,
+  .floor-roster-btn {
     animation: none !important;
     transition: none !important;
   }

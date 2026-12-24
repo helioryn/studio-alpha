@@ -108,7 +108,7 @@ class FakeBridge:
 def fake_services(tmp: Path, bridge: FakeBridge, secrets=()):
     return SimpleNamespace(
         bridge=bridge,
-        settings=SimpleNamespace(studio_dir=tmp),
+        settings=SimpleNamespace(studio_dir=tmp, data_dir=tmp / "data"),
         redact=lambda text: redact_text(text, secrets),
         redact_obj=lambda payload: redact_obj(payload, secrets),
     )
@@ -160,6 +160,7 @@ class IdentityTests(unittest.TestCase):
             "engineer": "Engineer",
             "webmaster": "Webmaster",
             "uiux": "UI/UX",
+            "viz": "Viz",
             "reviewer": "Reviewer",
             "radar": "Radar",
         }
@@ -382,11 +383,15 @@ class FloorServiceUnitTests(unittest.TestCase):
         self.assertEqual(payload["poll"]["transport"], "incremental-poll")
         self.assertGreater(payload["revision"], 0)
         self.assertEqual(payload["filters"]["total_sessions"], 6)
-        self.assertEqual(payload["filters"]["included"], 5)
+        # ses_old (Webmaster) is the latest Webmaster session -> kept as a roster rep.
+        self.assertEqual(payload["filters"]["included"], 6)
         self.assertEqual(payload["filters"]["active"], 3)
         by_id = {agent["id"]: agent for agent in payload["agents"]}
         self.assertNotIn("ses_archived", by_id)
-        self.assertNotIn("ses_old", by_id)
+        roster_old = by_id["ses_old"]
+        self.assertTrue(roster_old["roster"])
+        self.assertEqual(roster_old["name"], "Webmaster")
+        self.assertEqual(roster_old["state"], "idle")
         # Active nodes come first.
         self.assertEqual([a["id"] for a in payload["agents"][:3]], ["ses_active", "ses_master", "ses_child"])
 
@@ -442,9 +447,13 @@ class FloorServiceUnitTests(unittest.TestCase):
         wide_ids = {agent["id"] for agent in wide["agents"]}
         self.assertIn("ses_old", wide_ids)
         self.assertNotIn("ses_archived", wide_ids)
-        # Limit is applied.
+        # Limit caps the normal selection but never drops roster nodes.
         limited = service.snapshot(limit=2)
-        self.assertEqual(len(limited["agents"]), 2)
+        limited_ids = [agent["id"] for agent in limited["agents"]]
+        self.assertEqual(len(limited_ids), 6)
+        self.assertEqual(limited_ids[:2], ["ses_active", "ses_master"])
+        self.assertIn("ses_old", limited_ids)
+        self.assertTrue(all(agent["roster"] for agent in limited["agents"]))
 
     def test_active_source_failure_is_degraded_and_never_idle(self):
         service, bridge = self.build([make_session("ses_one")])
@@ -850,6 +859,400 @@ class FloorServiceUnitTests(unittest.TestCase):
         node = payload["agents"][0]
         self.assertIn("[redacted", node["title"])
         self.assertIn("[redacted", node["activity"]["text"])
+        # The persisted last-known cache is redacted too (built from the redacted snapshot data).
+        cache_path = self.tmp / "data" / "floor-last.json"
+        self.assertTrue(cache_path.is_file())
+        cache_text = cache_path.read_text(encoding="utf-8")
+        for secret in ("ghp_1234567890abcdef", "sk-abcdefghijklmno", "hunter2", "supersecretvalue"):
+            self.assertNotIn(secret, cache_text)
+
+    def test_last_known_cache_written_on_success_atomically(self):
+        service, _bridge = self.build(
+            [make_session("ses_one", title="Sample")],
+            messages={"ses_one": [assistant([{"type": "text", "text": "ok"}])]},
+        )
+        payload = service.snapshot(refresh=True)
+        self.assertTrue(payload["available"])
+        cache_path = self.tmp / "data" / "floor-last.json"
+        self.assertTrue(cache_path.is_file())
+        # Atomic write: no temp files left beside the cache.
+        self.assertEqual([p.name for p in cache_path.parent.iterdir()], ["floor-last.json"])
+        record = json.loads(cache_path.read_text(encoding="utf-8"))
+        self.assertEqual(record["schema"], floor.FLOOR_LAST_SCHEMA)
+        self.assertEqual(record["generated_at"], payload["last_success_at"])
+        self.assertEqual(record["identity_version"], floor.IDENTITY_VERSION)
+        self.assertEqual(record["activity_limits"], {"max_chars": floor.MAX_ACTIVITY_CHARS})
+        self.assertEqual([agent["session_id"] for agent in record["agents"]], ["ses_one"])
+        self.assertFalse(any(agent.get("stale") for agent in record["agents"]))
+
+    def test_fresh_service_serves_disk_last_known_when_bridge_fails(self):
+        service, _bridge = self.build(
+            [make_session("ses_one", title="Known agent")],
+            active={"ses_one": {"type": "running"}},
+            messages={"ses_one": [assistant([{"type": "text", "text": "working"}])]},
+        )
+        first = service.snapshot(refresh=True)
+        self.assertTrue(first["available"])
+        cache_path = self.tmp / "data" / "floor-last.json"
+        cache_before = cache_path.read_text(encoding="utf-8")
+
+        failing = FakeBridge(sessions=[])
+        failing.session_error = "opencode api GET /api/session timed out after 6s"
+        fresh_service = floor.FloorService(fake_services(self.tmp, failing))
+        stale = fresh_service.snapshot()
+        self.assertFalse(stale["available"])
+        self.assertEqual(stale["status"], "unavailable")
+        self.assertTrue(stale["stale"])
+        self.assertIn("timed out", stale["error"])
+        self.assertEqual(stale["last_success_at"], first["last_success_at"])
+        self.assertEqual([agent["id"] for agent in stale["agents"]], ["ses_one"])
+        self.assertTrue(all(agent["stale"] for agent in stale["agents"]))
+        self.assertEqual(stale["filters"]["total_sessions"], 1)
+        self.assertEqual(stale["filters"]["included"], 1)
+        # Tasks stay live from the local ledger, independent of the OpenCode bridge.
+        self.assertTrue(stale["tasks"]["ok"])
+        self.assertTrue(stale["tasks"]["available"])
+        self.assertEqual(stale["tasks"]["counts"]["running"], 1)
+        # The failed collection does not rewrite/corrupt the persisted cache.
+        self.assertEqual(cache_path.read_text(encoding="utf-8"), cache_before)
+
+        # Feed semantics stay the same: reset returns reset-shaped stale nodes; a live since
+        # without reset returns no agents.
+        reset_feed = fresh_service.feed(since=None)
+        self.assertFalse(reset_feed["available"])
+        self.assertTrue(reset_feed["reset"])
+        self.assertTrue(reset_feed["stale"])
+        self.assertEqual([agent["id"] for agent in reset_feed["agents"]], ["ses_one"])
+        self.assertTrue(reset_feed["agents"][0]["stale"])
+        self.assertEqual(reset_feed["agents"][0]["delta"]["reason"], "reset")
+        self.assertTrue(reset_feed["agents"][0]["state_changed"])
+        live_feed = fresh_service.feed(since=0)
+        self.assertFalse(live_feed["available"])
+        self.assertEqual(live_feed["agents"], [])
+
+    def test_corrupt_or_missing_last_known_cache_is_honestly_unavailable(self):
+        cache_path = self.tmp / "data" / "floor-last.json"
+        failing = FakeBridge(sessions=[])
+        failing.session_error = "opencode unavailable"
+        missing = floor.FloorService(fake_services(self.tmp, failing)).snapshot()
+        self.assertFalse(missing["available"])
+        self.assertEqual(missing["status"], "unavailable")
+        self.assertFalse(missing["stale"])
+        self.assertIsNone(missing["last_success_at"])
+        self.assertEqual(missing["agents"], [])
+
+        corrupt_payloads = [
+            "{not json",
+            "[]",
+            '"text"',
+            json.dumps({"schema": 2, "generated_at": "2026-12-23T00:00:00Z", "agents": []}),
+            json.dumps({"schema": 1, "generated_at": "", "agents": []}),
+            json.dumps({"schema": 1, "generated_at": "2026-12-23T00:00:00Z", "agents": "nope"}),
+            json.dumps(
+                {"schema": 1, "generated_at": "2026-12-23T00:00:00Z", "agents": ["not a dict"]}
+            ),
+            json.dumps(
+                {
+                    "schema": 1,
+                    "generated_at": "2026-12-23T00:00:00Z",
+                    "agents": [{"id": "ses_one", "session_id": ""}],
+                }
+            ),
+        ]
+        for raw in corrupt_payloads:
+            with self.subTest(raw=raw):
+                cache_path.parent.mkdir(parents=True, exist_ok=True)
+                cache_path.write_text(raw, encoding="utf-8")
+                payload = floor.FloorService(fake_services(self.tmp, failing)).snapshot()
+                self.assertFalse(payload["available"])
+                self.assertEqual(payload["status"], "unavailable")
+                self.assertFalse(payload["stale"])
+                self.assertIsNone(payload["last_success_at"])
+                self.assertEqual(payload["agents"], [])
+
+    def test_fresh_success_replaces_disk_cache_and_memory(self):
+        service, _bridge = self.build(
+            [make_session("ses_old", title="Old")],
+            messages={"ses_old": [assistant([{"type": "text", "text": "old"}])]},
+        )
+        service.snapshot(refresh=True)
+        cache_path = self.tmp / "data" / "floor-last.json"
+        self.assertEqual(
+            [agent["session_id"] for agent in json.loads(cache_path.read_text())["agents"]],
+            ["ses_old"],
+        )
+
+        # Fresh service with the bridge failing first picks up the disk last-known agents.
+        fresh_bridge = FakeBridge(sessions=[])
+        fresh_bridge.session_error = "opencode unavailable"
+        fresh_service = floor.FloorService(fake_services(self.tmp, fresh_bridge))
+        stale = fresh_service.snapshot()
+        self.assertEqual([agent["id"] for agent in stale["agents"]], ["ses_old"])
+
+        # Bridge recovers: live success overwrites both memory and disk.
+        fresh_bridge.session_error = None
+        fresh_bridge.sessions = [make_session("ses_new", title="New")]
+        fresh_bridge.messages = {"ses_new": [assistant([{"type": "text", "text": "new"}])]}
+        live = fresh_service.snapshot(refresh=True)
+        self.assertTrue(live["available"])
+        self.assertEqual(live["status"], "ok")
+        self.assertFalse(live["stale"])
+        self.assertEqual([agent["id"] for agent in live["agents"]], ["ses_new"])
+        record = json.loads(cache_path.read_text(encoding="utf-8"))
+        self.assertEqual([agent["session_id"] for agent in record["agents"]], ["ses_new"])
+
+        # A later failure uses the fresh in-memory success, not the old disk cache.
+        fresh_bridge.session_error = "opencode unavailable again"
+        failed = fresh_service.snapshot(refresh=True)
+        self.assertTrue(failed["stale"])
+        self.assertEqual(failed["last_success_at"], live["last_success_at"])
+        self.assertEqual([agent["id"] for agent in failed["agents"]], ["ses_new"])
+
+    def test_last_known_cache_size_cap_and_write_failure_are_graceful(self):
+        service, bridge = self.build(
+            [make_session("ses_one", title="One")],
+            messages={"ses_one": [assistant([{"type": "text", "text": "one"}])]},
+        )
+        service.snapshot(refresh=True)
+        cache_path = self.tmp / "data" / "floor-last.json"
+        before = cache_path.read_text(encoding="utf-8")
+
+        # Oversized snapshot: the write is skipped, leaving the previous bounded cache intact.
+        bridge.sessions = [make_session("ses_two", title="Two")]
+        bridge.messages = {"ses_two": [assistant([{"type": "text", "text": "two"}])]}
+        with mock.patch.object(floor, "FLOOR_LAST_MAX_BYTES", 100):
+            updated = service.snapshot(refresh=True)
+        self.assertTrue(updated["available"])
+        self.assertEqual(cache_path.read_text(encoding="utf-8"), before)
+
+        # An oversized/corrupt cache file is ignored on read (honest unavailable fallback).
+        with mock.patch.object(floor, "FLOOR_LAST_MAX_BYTES", 20):
+            failing = FakeBridge(sessions=[])
+            failing.session_error = "opencode unavailable"
+            capped = floor.FloorService(fake_services(self.tmp, failing)).snapshot()
+        self.assertFalse(capped["available"])
+        self.assertFalse(capped["stale"])
+        self.assertEqual(capped["agents"], [])
+
+        # Disk write failures never fail a live collection.
+        with mock.patch.object(floor, "write_json_atomic", side_effect=OSError("disk full")):
+            live = service.snapshot(refresh=True)
+        self.assertTrue(live["available"])
+        self.assertEqual(cache_path.read_text(encoding="utf-8"), before)
+
+
+    # --- core roster --------------------------------------------------------
+
+    def test_roster_keeps_every_core_agent_outside_window(self):
+        sessions = [
+            make_session("ses_ember", agent="studio", title="Studio coordination", time={"created": ms_ago(30), "updated": ms_ago(5)}),
+            make_session("ses_chief", agent="chief", title="Chief — Studio coordination", time={"created": ms_ago(3000), "updated": ms_ago(2000)}),
+            make_session("ses_eng", agent="engineer", title="Active work", time={"created": ms_ago(30), "updated": ms_ago(0.1)}),
+            make_session("ses_eng_old", agent="engineer", title="Older engineer work", time={"created": ms_ago(3000), "updated": ms_ago(2500)}),
+            make_session("ses_web", agent="webmaster", title="Website", time={"created": ms_ago(3000), "updated": ms_ago(1900)}),
+            make_session("ses_uiux", agent="uiux", title="UI work", time={"created": ms_ago(3000), "updated": ms_ago(1800)}),
+            make_session("ses_viz", agent="viz", title="Charts", time={"created": ms_ago(3000), "updated": ms_ago(1700)}),
+            make_session("ses_rev", agent="reviewer", title="Review", time={"created": ms_ago(3000), "updated": ms_ago(1600)}),
+            make_session("ses_radar", agent="radar", title="Radar sweep", time={"created": ms_ago(3000), "updated": ms_ago(1500)}),
+            make_session("ses_helper", agent="mystery-bot", title="Helper", time={"created": ms_ago(30), "updated": ms_ago(2)}),
+        ]
+        service, _bridge = self.build(sessions)
+        payload = service.snapshot()
+        by_id = {agent["id"]: agent for agent in payload["agents"]}
+        # Every core agent has a roster rep, even far outside the 24h window.
+        self.assertEqual(
+            set(floor.CORE_AGENT_IDS),
+            {"studio", "chief", "engineer", "webmaster", "uiux", "viz", "reviewer", "radar"},
+        )
+        expected = {
+            "studio": "ses_ember",
+            "chief": "ses_chief",
+            "engineer": "ses_eng",
+            "webmaster": "ses_web",
+            "uiux": "ses_uiux",
+            "viz": "ses_viz",
+            "reviewer": "ses_rev",
+            "radar": "ses_radar",
+        }
+        for agent_id, sid in expected.items():
+            with self.subTest(agent=agent_id):
+                node = by_id[sid]
+                self.assertEqual(node["agent"], agent_id)
+                self.assertTrue(node["roster"])
+                self.assertFalse(node["active"])
+                self.assertEqual(node["state"], "idle")
+                self.assertTrue(node["timestamps"]["updated_at"])
+                self.assertGreater(node["timestamps"]["updated_ms"], 0)
+        # Non-core and non-latest nodes carry explicit roster:false / stay filtered.
+        self.assertFalse(by_id["ses_helper"]["roster"])
+        self.assertNotIn("ses_eng_old", by_id)
+        self.assertEqual(by_id["ses_viz"]["name"], "Viz")
+        self.assertEqual(by_id["ses_viz"]["role"], "Viz")
+        self.assertEqual(by_id["ses_viz"]["identity_source"], "map")
+        # Counts stay honest: real sessions only.
+        self.assertEqual(payload["filters"]["total_sessions"], 10)
+        self.assertEqual(payload["filters"]["included"], 9)
+        self.assertEqual(payload["filters"]["included"], len(payload["agents"]))
+
+    def test_roster_picks_latest_session_and_marks_in_window_latest(self):
+        sessions = [
+            # Chief: two out-of-window sessions -> only the latest is the roster rep.
+            make_session("ses_chief_old", agent="chief", time={"created": ms_ago(4000), "updated": ms_ago(2000)}),
+            make_session("ses_chief_older", agent="chief", time={"created": ms_ago(5000), "updated": ms_ago(3000)}),
+            # Webmaster: latest is in-window, an older one is out-of-window.
+            make_session("ses_web_new", agent="webmaster", time={"created": ms_ago(120), "updated": ms_ago(60)}),
+            make_session("ses_web_old", agent="webmaster", time={"created": ms_ago(2000), "updated": ms_ago(1500)}),
+            # Studio: both in-window; only the latest is marked roster.
+            make_session("ses_studio_new", agent="studio", time={"created": ms_ago(300), "updated": ms_ago(120)}),
+            make_session("ses_studio_old", agent="studio", time={"created": ms_ago(400), "updated": ms_ago(300)}),
+        ]
+        service, _bridge = self.build(sessions)
+        payload = service.snapshot()
+        by_id = {agent["id"]: agent for agent in payload["agents"]}
+        self.assertEqual(set(by_id), {"ses_chief_old", "ses_web_new", "ses_studio_new", "ses_studio_old"})
+        self.assertNotIn("ses_chief_older", by_id)
+        self.assertTrue(by_id["ses_chief_old"]["roster"])
+        self.assertTrue(by_id["ses_web_new"]["roster"])
+        self.assertTrue(by_id["ses_studio_new"]["roster"])
+        self.assertFalse(by_id["ses_studio_old"]["roster"])
+        # The older out-of-window Webmaster session is dropped (not the roster rep).
+        self.assertNotIn("ses_web_old", by_id)
+
+    def test_roster_bypasses_limit_cap(self):
+        sessions = [
+            make_session("ses_noise", agent="mystery-bot", title="Noise", time={"created": ms_ago(5), "updated": ms_ago(0.01)}),
+            make_session("ses_chief", agent="chief", time={"created": ms_ago(4000), "updated": ms_ago(2000)}),
+            make_session("ses_eng", agent="engineer", time={"created": ms_ago(4000), "updated": ms_ago(1900)}),
+            make_session("ses_web", agent="webmaster", time={"created": ms_ago(4000), "updated": ms_ago(1800)}),
+        ]
+        service, _bridge = self.build(sessions)
+        payload = service.snapshot(limit=1)
+        ids = [agent["id"] for agent in payload["agents"]]
+        self.assertEqual(len(ids), 4)
+        self.assertEqual(ids[0], "ses_noise")  # normal selection capped at limit=1
+        self.assertEqual(set(ids[1:]), {"ses_chief", "ses_eng", "ses_web"})
+        self.assertEqual(payload["filters"]["limit"], 1)
+        self.assertEqual(payload["filters"]["included"], 4)
+        self.assertEqual(payload["filters"]["total_sessions"], 4)
+        # Deterministic order: roster extras follow their existing (updated desc) order.
+        self.assertEqual(ids[1:], ["ses_web", "ses_eng", "ses_chief"])
+        # A zero limit still keeps the roster and drops non-roster nodes.
+        zero = service.snapshot(limit=0)
+        zero_ids = {agent["id"] for agent in zero["agents"]}
+        self.assertEqual(zero_ids, {"ses_chief", "ses_eng", "ses_web"})
+
+    def test_roster_excludes_archived_and_missing_agents(self):
+        sessions = [
+            make_session(
+                "ses_chief_arch",
+                agent="chief",
+                time={"created": ms_ago(10), "updated": ms_ago(0.1), "archived": ms_ago(0.5)},
+            ),
+            make_session(
+                "ses_eng_arch",
+                agent="engineer",
+                time={"created": ms_ago(10), "updated": ms_ago(0.1), "archived": ms_ago(0.5)},
+            ),
+            make_session(
+                "ses_eng_live",
+                agent="engineer",
+                title="Old but not archived",
+                time={"created": ms_ago(4000), "updated": ms_ago(3000)},
+            ),
+            make_session("ses_viz_arch", agent="viz", time={"created": ms_ago(10), "updated": ms_ago(0.1), "archived": ms_ago(0.5)}),
+        ]
+        service, _bridge = self.build(sessions)
+        payload = service.snapshot()
+        by_id = {agent["id"]: agent for agent in payload["agents"]}
+        # Archived-only core agents have no roster node at all.
+        self.assertNotIn("ses_chief_arch", by_id)
+        self.assertNotIn("ses_viz_arch", by_id)
+        self.assertNotIn("ses_eng_arch", by_id)
+        engineer = [agent for agent in payload["agents"] if agent.get("agent") == "engineer"]
+        self.assertEqual([agent["id"] for agent in engineer], ["ses_eng_live"])
+        self.assertTrue(engineer[0]["roster"])
+        # Core agents with no sessions at all produce nothing.
+        for agent_id in ("studio", "webmaster", "uiux", "reviewer", "radar"):
+            self.assertFalse(any(agent.get("agent") == agent_id for agent in payload["agents"]))
+
+    def test_roster_survives_stale_disk_cache_and_reset_feed(self):
+        sessions = [
+            make_session("ses_chief", agent="chief", title="Chief — Studio coordination", time={"created": ms_ago(4000), "updated": ms_ago(2000)}),
+            make_session("ses_eng", agent="engineer", title="Recent work", time={"created": ms_ago(30), "updated": ms_ago(0.1)}),
+        ]
+        service, _bridge = self.build(sessions)
+        first = service.snapshot(refresh=True)
+        self.assertTrue(first["available"])
+        cache_path = self.tmp / "data" / "floor-last.json"
+        record = json.loads(cache_path.read_text(encoding="utf-8"))
+        by_cache = {agent["session_id"]: agent for agent in record["agents"]}
+        self.assertTrue(by_cache["ses_chief"]["roster"])
+        self.assertTrue(by_cache["ses_eng"]["roster"])
+
+        failing = FakeBridge(sessions=[])
+        failing.session_error = "opencode unavailable"
+        fresh_service = floor.FloorService(fake_services(self.tmp, failing))
+        stale = fresh_service.snapshot()
+        self.assertFalse(stale["available"])
+        self.assertTrue(stale["stale"])
+        stale_by_id = {agent["id"]: agent for agent in stale["agents"]}
+        self.assertIn("ses_chief", stale_by_id)
+        self.assertTrue(stale_by_id["ses_chief"]["roster"])
+        self.assertTrue(stale_by_id["ses_chief"]["stale"])
+        self.assertEqual(stale_by_id["ses_chief"]["state"], "idle")
+        self.assertEqual(stale["filters"]["included"], len(stale["agents"]))
+
+        reset_feed = fresh_service.feed(since=None)
+        self.assertFalse(reset_feed["available"])
+        self.assertTrue(reset_feed["reset"])
+        feed_by_id = {agent["id"]: agent for agent in reset_feed["agents"]}
+        self.assertTrue(feed_by_id["ses_chief"]["roster"])
+
+        # Live reset feed also carries roster flags.
+        live_feed = service.feed(since=None, refresh=True)
+        self.assertTrue(live_feed["reset"])
+        live_by_id = {agent["id"]: agent for agent in live_feed["agents"]}
+        self.assertTrue(live_by_id["ses_chief"]["roster"])
+        self.assertEqual(live_by_id["ses_chief"]["delta"]["reason"], "reset")
+
+    def test_malformed_disk_cache_agents_are_safe(self):
+        cache_path = self.tmp / "data" / "floor-last.json"
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        record = {
+            "schema": 1,
+            "generated_at": "2026-12-23T00:00:00Z",
+            "revision": 3,
+            "agents": [
+                {
+                    "id": "ses_one",
+                    "session_id": "ses_one",
+                    "agent": "chief",
+                    "timestamps": "not a dict",
+                    "active": False,
+                },
+                {
+                    "id": "ses_two",
+                    "session_id": "ses_two",
+                    "agent": "engineer",
+                    "timestamps": {"updated_ms": "bad", "updated_at": None},
+                    "roster": "yes",
+                },
+            ],
+        }
+        cache_path.write_text(json.dumps(record), encoding="utf-8")
+        failing = FakeBridge(sessions=[])
+        failing.session_error = "opencode unavailable"
+        service = floor.FloorService(fake_services(self.tmp, failing))
+        payload = service.snapshot()
+        self.assertFalse(payload["available"])
+        self.assertTrue(payload["stale"])
+        served = {agent["id"]: agent for agent in payload["agents"]}
+        self.assertEqual(set(served), {"ses_one", "ses_two"})
+        self.assertEqual(served["ses_one"]["timestamps"], {})
+        self.assertFalse(served["ses_two"]["roster"])
+        self.assertFalse(served["ses_one"]["roster"])
+        self.assertEqual(payload["filters"]["included"], 2)
+        self.assertEqual(payload["filters"]["total_sessions"], 2)
 
 
 class ProjectTaskDerivationTests(unittest.TestCase):

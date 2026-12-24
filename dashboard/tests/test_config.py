@@ -16,6 +16,8 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(settings.release_repo, "")
         self.assertFalse(settings.release_configured)
         self.assertEqual(settings.snapshot_path, settings.data_dir / "release-stats.json")
+        self.assertEqual(settings.status_last_path, settings.data_dir / "status-last.json")
+        self.assertEqual(settings.floor_last_path, settings.data_dir / "floor-last.json")
         self.assertTrue(settings.loopback_only)
         self.assertFalse(settings.pin_required)
         self.assertEqual(settings.startup_messages(), [])

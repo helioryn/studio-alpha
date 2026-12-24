@@ -553,7 +553,7 @@ def registry_fixture() -> dict[str, Any]:
                 "name": "Site",
                 "managed": True,
                 "repo": "example/site",
-                "aliases": ["site", "site", "web", "example-site"],
+                "aliases": ["site", "website", "web", "example-site"],
                 "path": "~/Projects/ExampleSite",
             },
             {

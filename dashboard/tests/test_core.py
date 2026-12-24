@@ -41,6 +41,8 @@ class NewConfigTests(unittest.TestCase):
         self.assertEqual(settings.audit_path, Path("/d/audit.jsonl"))
         self.assertEqual(settings.settings_path, Path("/d/settings.json"))
         self.assertEqual(settings.jobs_dir, Path("/d/jobs"))
+        self.assertEqual(settings.status_last_path, Path("/d/status-last.json"))
+        self.assertEqual(settings.floor_last_path, Path("/d/floor-last.json"))
         self.assertEqual(settings.decisions_path, Path("/s/work/decisions.md"))
         self.assertEqual(settings.inbox_dir, Path("/s/work/inbox"))
         self.assertEqual(settings.owner_decisions_dir, Path("/s/work/inbox/owner-decisions"))

@@ -119,10 +119,22 @@
   --floor-col-violet: #c792ea;
   --floor-col-blue: #4f8cff;
   --floor-col-teal: #3fb6a8;
+  --floor-col-cyan: #5fd4f4;
   --floor-col-rose: #e879a6;
   --floor-col-amber: #f2a93b;
   --floor-col-sage: #86d9ae;
   --floor-col-stone: #9a8f7d;
+  /* Dim identity rings for resting roster orbs (never a glow/pulse; low-opacity ring only). */
+  --floor-col-ember-ring: rgba(255, 138, 76, 0.45);
+  --floor-col-violet-ring: rgba(199, 146, 234, 0.45);
+  --floor-col-blue-ring: rgba(79, 140, 255, 0.45);
+  --floor-col-teal-ring: rgba(63, 182, 168, 0.45);
+  --floor-col-cyan-ring: rgba(95, 212, 244, 0.45);
+  --floor-col-rose-ring: rgba(232, 121, 166, 0.45);
+  --floor-col-amber-ring: rgba(242, 169, 59, 0.45);
+  --floor-col-sage-ring: rgba(134, 217, 174, 0.45);
+  --floor-col-stone-ring: rgba(154, 143, 125, 0.45);
+  --floor-orb-ring: var(--floor-col-stone-ring);
 }
 
 * { box-sizing: border-box; }

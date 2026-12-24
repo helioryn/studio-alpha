@@ -202,6 +202,14 @@ class Settings:
     def snapshot_path(self) -> Path:
         return self.data_dir / "release-stats.json"
 
+    @property
+    def status_last_path(self) -> Path:
+        return self.data_dir / "status-last.json"
+
+    @property
+    def floor_last_path(self) -> Path:
+        return self.data_dir / "floor-last.json"
+
     # --- control plane paths -------------------------------------------------
 
     @property

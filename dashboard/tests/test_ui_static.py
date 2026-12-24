@@ -391,6 +391,15 @@ class DesignSystemChecks(unittest.TestCase):
             ("#9a8f7d", "#0b0d0f", "floor rail foot on ink-900"),
             ("#ffd07a", "#0f1215", "floor rail toggle icon/running mark on ink-850"),
             ("#ffd07a", "#13171b", "floor rail toggle icon on hover ink-800"),
+            # Floor resting roster orb + strip + sheet
+            ("#b7ac99", "#080c0e", "floor roster heading on field"),
+            ("#b7ac99", "#0f1215", "floor roster title/count on ink-850"),
+            ("#d6cbb9", "#0f1215", "floor roster name on ink-850"),
+            ("#5fd4f4", "#13171b", "floor viz cyan on ink-800"),
+            ("#5fd4f4", "#0b0d0f", "floor viz cyan on ink-900"),
+            ("#b7ac99", "#13171b", "floor resting state chip on ink-800"),
+            ("#d6cbb9", "#13171b", "floor sheet roster line on ink-800"),
+            ("#b7ac99", "#0f1215", "floor sheet subhead on ink-850"),
         ]
         for fg, bg, label in pairs:
             with self.subTest(pair=label):
@@ -519,6 +528,63 @@ class DesignSystemChecks(unittest.TestCase):
         self.assertIn("activityParts(160)", floor)
         self.assertIn("card.ariaLabel", floor)
         self.assertIn("title: card.title", floor)
+
+    def test_floor_roster_resting_contract(self):
+        js = _all_js()
+        floor = js["floor/panel.js"]
+        model = js["floor/floor-model.js"]
+        css = _all_css()["floor/panel.css"]
+        styles = _read("styles.css")
+        # T-173: roster reps (Chief etc.) always keep a quiet resting orb, never hidden in hubs.
+        for needle in (
+            "isRoster", "isRosterResting", "roster === true", 'ring: "hollow"', "resting: resting",
+            "lastSeenMs", "lastSeenLabel", "relativeTime", "utcStamp", "structureSignature",
+            '"#5fd4f4": "cyan"',
+        ):
+            self.assertIn(needle, model)
+        self.assertIn('resting: "resting"', model)
+        self.assertIn('resting: { ring: "hollow", pulse: false, badge: "" }', model)
+        # Live node updated_ms is omitted from the structural signature (resting entries keep it).
+        sig_src = model.split("function structureSignature", 1)[1].split("// --- deterministic graph layout", 1)[0]
+        self.assertIn("entry.resting && n.timestamps ? n.timestamps.updated_ms : 0", sig_src)
+        self.assertIn("M.structureSignature(", floor)
+        self.assertNotIn("n.timestamps ? n.timestamps.updated_ms : 0, shuttle", floor)
+        # Panel: resting nodes are graph nodes; calm + list render a quiet roster strip of orbs.
+        for needle in (
+            "buildRosterButton", "buildRosterStrip", "floor-roster", "floor-roster-btn",
+            "floor-roster-title", "floor-roster-name", "Roster · resting", "roster · last seen",
+            "restingSignature", "vm.resting", "entry.resting", "renderCalm(emptyModel, vm)",
+            "renderRestingSheet(vm.groups, resting)",
+        ):
+            self.assertIn(needle, floor)
+        roster_src = floor.split("function buildRosterButton", 1)[1].split("function buildRosterStrip", 1)[0]
+        for needle in ("floor-orb floor-roster-orb", "card.cue.ring", "aria-label", "floor-roster-name"):
+            self.assertIn(needle, roster_src)
+        calm_src = floor.split("function renderCalm", 1)[1].split("// Polite live-region", 1)[0]
+        self.assertIn("buildRosterStrip(vm)", calm_src)
+        list_src = floor.split("function renderList", 1)[1].split("function updateRefActivity", 1)[0]
+        self.assertIn("buildRosterStrip(vm)", list_src)
+        self.assertIn("if (entry.resting) return;", list_src)
+        # CSS: resting orb = hollow dim identity ring, no glow/pulse; distinct ring style (not colour-only).
+        for needle in (
+            ".floor-roster {", ".floor-roster-btn {", ".floor-roster-title {", ".floor-roster-name {",
+            ".floor-roster-heading {", ".floor-calm-view {", ".floor-sheet-subhead {", ".floor-sheet-roster {",
+            '.floor-orb[data-state="resting"] {', '.floor-orb[data-state="resting"] .floor-orb-pulse',
+            '.floor-orb[data-state="resting"] .icon', '.floor-orb[data-ring="hollow"]',
+            '.floor-state[data-state="resting"]', ".floor-graph-svg foreignObject .floor-roster-btn",
+        ):
+            self.assertIn(needle, css)
+        resting_rule = css.split('.floor-orb[data-state="resting"] {', 1)[1].split("}", 1)[0]
+        self.assertIn("box-shadow: none", resting_rule)
+        self.assertIn("var(--floor-orb-ring", resting_rule)
+        for colour in ("ember", "violet", "blue", "teal", "cyan", "rose", "amber", "sage", "stone"):
+            self.assertIn(f"--floor-col-{colour}-ring:", styles)
+            self.assertIn(f".floor-orb[data-colour=\"{colour}\"]", css)
+        self.assertIn("--floor-col-cyan: #5fd4f4;", styles)
+        self.assertIn("--floor-orb-ring:", styles)
+        self.assertIn('.floor-orb[data-colour="teal"]', css)
+        reduced_css = css.split("@media (prefers-reduced-motion: reduce)", 1)[1]
+        self.assertIn(".floor-roster-btn {", reduced_css)
 
     def test_floor_particle_overlay_contract(self):
         js = _all_js()
