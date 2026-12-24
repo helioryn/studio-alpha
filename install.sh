@@ -136,6 +136,12 @@ fi
 PY_VER="$("$PYTHON_BIN" -c 'import sys; print("%d.%d.%d" % sys.version_info[:3])')"
 ok "python3 ${PY_VER} (>= ${MIN_PYTHON}, standard library only)"
 
+# Normalise --dir to an absolute path (relative paths are resolved against the current dir).
+INSTALL_DIR="$("$PYTHON_BIN" -c 'import os, sys; print(os.path.abspath(sys.argv[1]))' "$INSTALL_DIR")"
+if [ "$INSTALL_DIR" = "/" ]; then
+  die "refusing to install into /"
+fi
+
 if command -v node >/dev/null 2>&1; then
   ok "node (optional — Studio scripts)"
 else
@@ -190,29 +196,31 @@ fi
 # --- 3. Fetch Studio ----------------------------------------------------------
 say ""
 say "3/6 Installing Studio to ${INSTALL_DIR}"
-mkdir -p "$INSTALL_DIR"
 
 source_kind=""
 TARBALL_URL=""
+# Order matters: a tarball URL ends in .tar.gz/.tgz and must win over the http(s)/git arm.
 case "$REPO_URL" in
+  *.tar.gz|*.tgz)
+    case "$REPO_URL" in
+      file://*)
+        source_kind="tarball_local"
+        TARBALL_URL="${REPO_URL#file://}" ;;
+      http://*|https://*)
+        source_kind="tarball_url"
+        TARBALL_URL="$REPO_URL" ;;
+      *)
+        if [ -f "$REPO_URL" ]; then
+          source_kind="tarball_local"
+          TARBALL_URL="$REPO_URL"
+        else
+          die "tarball not found: ${REPO_URL}"
+        fi ;;
+    esac ;;
+  file://*)
+    source_kind="git" ;;
   http://*|https://*|ssh://*|git@*)
     source_kind="git" ;;
-  file://*)
-    file_path="${REPO_URL#file://}"
-    case "$file_path" in
-      *.tar.gz|*.tgz)
-        source_kind="tarball_local"
-        TARBALL_URL="$file_path" ;;
-      *) source_kind="git" ;;
-    esac ;;
-  *.tar.gz|*.tgz)
-    if [ -f "$REPO_URL" ]; then
-      source_kind="tarball_local"
-      TARBALL_URL="$REPO_URL"
-    else
-      source_kind="tarball_url"
-      TARBALL_URL="$REPO_URL"
-    fi ;;
   *)
     if [ -d "$REPO_URL" ]; then
       source_kind="local"
@@ -295,10 +303,23 @@ else
     ok "downloaded ${TARBALL_URL}"
   fi
   tar -xzf "$SRC_TAR" -C "$TMP_DIR" || die "could not extract ${TARBALL_URL}"
-  EXTRACTED="$(find "$TMP_DIR" -mindepth 1 -maxdepth 1 -type d ! -name '.*' | head -n 1)"
-  [ -n "$EXTRACTED" ] || die "unexpected tarball layout"
+  # Layout: either the repo files sit directly at the tarball root (./-rooted), or the
+  # tarball wraps them in one top-level directory (e.g. studio-alpha-main/). Ignore
+  # __MACOSX and dot directories when counting.
+  TOP_DIRS="$(find "$TMP_DIR" -mindepth 1 -maxdepth 1 -type d ! -name '.*' ! -name '__MACOSX' | sort)"
+  TOP_COUNT="$(printf '%s\n' "$TOP_DIRS" | grep -c . || true)"
+  if [ -f "$TMP_DIR/dashboard/studiodashboard/__main__.py" ]; then
+    SRC_ROOT="$TMP_DIR"
+  elif [ "$TOP_COUNT" -eq 1 ]; then
+    SRC_ROOT="$TOP_DIRS"
+  else
+    die "unexpected tarball layout: tarball must contain one top-level directory (or the repo files at its root)"
+  fi
+  if [ ! -f "$SRC_ROOT/dashboard/studiodashboard/__main__.py" ] || { [ ! -f "$SRC_ROOT/install.sh" ] && [ ! -d "$SRC_ROOT/studio" ]; }; then
+    die "tarball does not look like Studio (need dashboard/studiodashboard/__main__.py and install.sh or studio/)"
+  fi
   mkdir -p "$INSTALL_DIR"
-  cp -R "${EXTRACTED}/." "${INSTALL_DIR}/"
+  cp -R "${SRC_ROOT}/." "${INSTALL_DIR}/"
 fi
 
 if [ ! -f "${INSTALL_DIR}/dashboard/studiodashboard/__main__.py" ]; then
@@ -319,6 +340,7 @@ install_dir = sys.argv[1]
 root = pathlib.Path(sys.argv[2])
 rel_paths = [
     "README.md",
+    "dashboard/README.md",
     "studio/AGENTS.md",
     "studio/README.md",
     "studio/.opencode/agents/engineer.md",
@@ -341,6 +363,8 @@ if changed:
     print("rewrote ~/studio-alpha -> " + install_dir + " in " + ", ".join(changed))
 PYEOF
   ok "custom --dir: rewrote ~/studio-alpha paths in agent manifests, skills and docs"
+  say "  NOTE: custom --dir edits tracked docs/manifests in the checkout; for git updates run:"
+  say "        git -C \"${INSTALL_DIR}\" checkout -- . && git -C \"${INSTALL_DIR}\" pull --ff-only"
 fi
 
 # --- 4. Config / PIN ----------------------------------------------------------
@@ -478,6 +502,13 @@ EOF
   if systemctl --user daemon-reload >/dev/null 2>&1 && systemctl --user enable "${SERVICE_NAME}.service" >/dev/null 2>&1 && systemctl --user restart "${SERVICE_NAME}.service" >/dev/null 2>&1; then
     ok "started systemd --user service ${SERVICE_NAME}.service"
     EXPECTED_PID="$(systemctl --user show -p MainPID --value "${SERVICE_NAME}.service" 2>/dev/null || true)"
+    pid_tries=0
+    while [ "$pid_tries" -lt 10 ] && { [ -z "$EXPECTED_PID" ] || [ "$EXPECTED_PID" = "0" ]; }; do
+      sleep 0.2
+      pid_tries=$((pid_tries + 1))
+      EXPECTED_PID="$(systemctl --user show -p MainPID --value "${SERVICE_NAME}.service" 2>/dev/null || true)"
+    done
+    if [ "$EXPECTED_PID" = "0" ]; then EXPECTED_PID=""; fi
   else
     warn "systemd --user start failed; falling back to a background process"
     systemd_available() { return 1; }
@@ -510,14 +541,14 @@ while [ "$i" -lt 50 ]; do
   health_body="$(curl -fsS "$health_url" 2>/dev/null || true)"
   if [ -n "$health_body" ]; then
     health_pid="$(printf '%s' "$health_body" | sed -n 's/.*"pid":[ ]*\([0-9][0-9]*\).*/\1/p')"
-    if [ -n "$EXPECTED_PID" ] && [ -n "$health_pid" ] && [ "$health_pid" != "$EXPECTED_PID" ]; then
+    if [ -n "$EXPECTED_PID" ] && [ "$EXPECTED_PID" != "0" ] && [ -n "$health_pid" ] && [ "$health_pid" != "$EXPECTED_PID" ]; then
       warn "port ${PORT} is answering from pid ${health_pid}, but our dashboard pid is ${EXPECTED_PID} — another instance owns the port"
       break
     fi
     ready=1
     break
   fi
-  if [ -n "$EXPECTED_PID" ] && ! kill -0 "$EXPECTED_PID" 2>/dev/null; then
+  if [ -n "$EXPECTED_PID" ] && [ "$EXPECTED_PID" != "0" ] && ! kill -0 "$EXPECTED_PID" 2>/dev/null; then
     warn "dashboard process ${EXPECTED_PID} exited before becoming healthy (if systemd started it, the pid may differ; check the log/service)"
     break
   fi

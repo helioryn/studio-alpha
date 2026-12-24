@@ -31,9 +31,13 @@ Env: `STUDIO_ALPHA_REPO_URL` (source override: git URL, local directory, local `
 or http(s) `.tar.gz` URL), `STUDIO_MODEL` (optional OpenCode model override,
 `provider/model`).
 
-With a custom `--dir`, the installer rewrites the default install paths in the installed
-agent manifests, skills and docs (worktrees, scratch and docs stay consistent). A default
-install (`~/studio-alpha`) is left byte-for-byte unchanged.
+With a custom `--dir` (absolute, or relative to the current directory), the installer
+rewrites the default install paths in the installed agent manifests, skills and docs —
+including `dashboard/README.md` — so worktrees, scratch and docs stay consistent. A
+default install (`~/studio-alpha`) is left byte-for-byte unchanged. Note: a custom `--dir`
+edits tracked files in the checkout, so before updating a git checkout run
+`git -C <dir> checkout -- . && git -C <dir> pull --ff-only` (the installer prints this
+reminder).
 
 ### First run: OpenCode API key
 
