@@ -104,9 +104,7 @@ third-party runtime assets.
     feature-table bullets and word count — plus a Markdown report, for a configured repo and
     checkout), **Ask the Master** (OpenCode chat), **The Floor** (live agent mesh and
     activity feed, particle flow, quiet resting roster orbs for the core agents, and a
-    running/waiting/backlog Tasks rail from the ledger), **The Drip** (IV live display of
-    drip rate, bag level, one-way cells and agent states, read-only from the existing Floor
-    and status payloads), **Usage & Optimizations** (token
+    running/waiting/backlog Tasks rail from the ledger), **Usage & Optimizations** (token
     usage/cost/cache efficiency, per-agent/project/task rollups and the measured
     optimizations ledger), **Your move** (owner decisions), **Studio actions** (radar sweep,
     sitrep, retry failed CI on managed repos, audit), **Settings & access** (plugins,
@@ -129,8 +127,7 @@ memory lives in plain files under `studio/work/`.
 The Studio Master's dashboard display name is **Ember** (role "Studio Master").
 
 The **Dashboard** is a separate local web app: it shows the Floor (live OpenCode sessions
-and their activity), The Drip (the same live agents as an IV display), lets you chat with
-the Studio Master, answer Waiting-on-owner
+and their activity), lets you chat with the Studio Master, answer Waiting-on-owner
 decisions, view status/release stats and token usage, and run a few safe actions. It is bound to
 `127.0.0.1` by default.
 
@@ -180,8 +177,8 @@ rm -rf ~/studio-alpha ~/.config/studio-alpha ~/.local/share/studio-alpha
 
 ```sh
 cd dashboard
-python3 -m unittest discover -s tests -t .        # 262 tests
-node --test tests/js/core.test.mjs tests/js/floor.test.mjs tests/js/floor-tasks.test.mjs tests/js/usage.test.mjs tests/js/drip.test.mjs   # 176 tests
+python3 -m unittest discover -s tests -t .        # 258 tests
+node --test tests/js/core.test.mjs tests/js/floor.test.mjs tests/js/floor-tasks.test.mjs tests/js/usage.test.mjs   # 146 tests
 python3 -m py_compile studiodashboard/*.py studiodashboard/plugins/*/backend.py
 cd ../studio && node scripts/check-registry.mjs    # accepts an empty registry
 ```
