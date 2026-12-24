@@ -20,7 +20,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import __version__, release_stats, report, status
 from .config import DEFAULT_HOST, DEFAULT_PORT, Settings, is_loopback
-from .core import CoreServices
+from .core import CoreServices, write_json_atomic
 from .plugin_registry import PluginRegistry
 
 STATIC_DIR = (Path(__file__).resolve().parent / "static").resolve()
@@ -209,11 +209,8 @@ class DataCache:
         if self.disk_path is None:
             return
         try:
-            self.disk_path.parent.mkdir(parents=True, exist_ok=True)
-            self.disk_path.write_text(
-                json.dumps(value, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
-            )
-        except OSError:
+            write_json_atomic(self.disk_path, value)
+        except (OSError, TypeError, ValueError):
             pass
 
     def _read_disk(self) -> dict[str, Any] | None:
@@ -285,7 +282,9 @@ def create_server(
 
     if status_cache is None:
         loader = status_provider or (lambda: status.collect_status(cfg))
-        status_cache = DataCache(loader, ttl=cfg.cache_ttl, name="status")
+        status_cache = DataCache(
+            loader, ttl=cfg.cache_ttl, disk_path=cfg.status_last_path, name="status"
+        )
     if stats_cache is None:
         loader = stats_provider or (lambda: release_stats.build_snapshot(cfg))
         stats_cache = DataCache(

@@ -29,7 +29,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
-from .core import PluginError, read_json
+from .core import PluginError, read_json, write_json_atomic
 from .identity import IDENTITY_VERSION, project_label_from_title, resolve_identity
 from .ledger import parse_table, section_lines
 
@@ -54,6 +54,21 @@ LEDGER_READ_BYTES = 1024 * 1024  # 1 MiB read cap; an oversized ledger degrades 
 
 STUDIO_PROJECT_ID = "studio"
 STUDIO_PROJECT_LABEL = "Studio"
+
+# Core Studio agents that always keep one representative node on the Floor:
+# their latest non-archived session is included even when it is older than the
+# requested ``window_hours`` or would be cut by ``limit`` (marked ``roster: true``).
+CORE_AGENT_IDS = (
+    "studio",
+    "chief",
+    "engineer",
+    "webmaster",
+    "uiux",
+    "viz",
+    "reviewer",
+    "radar",
+)
+CORE_AGENT_ID_SET = frozenset(CORE_AGENT_IDS)
 
 FULL_TASK_ID_RE = re.compile(r"(?<![A-Za-z0-9])T-(\d{8})-(\d{3})(?![A-Za-z0-9])", re.IGNORECASE)
 SHORT_TASK_ID_RE = re.compile(r"(?<![A-Za-z0-9])T-(\d{2,4})(?:[A-Za-z])?(?![A-Za-z0-9])", re.IGNORECASE)
@@ -85,6 +100,8 @@ MAX_WINDOW_HOURS = 720
 DEFAULT_LIMIT = 60
 MAX_LIMIT = 200
 MAX_CHANGE_HISTORY = 500
+FLOOR_LAST_SCHEMA = 1
+FLOOR_LAST_MAX_BYTES = 2 * 1024 * 1024  # ~2 MB cap for the last-known cache file
 
 ACTIVITY_KINDS = frozenset({"text", "tool", "thinking"})
 _TEXT_PART_TYPES = frozenset({"text"})
@@ -1406,6 +1423,88 @@ class FloorService:
         self._tasks_at: float | None = None
         self._tasks_dir: str | None = None
 
+    # --- persisted last-known snapshot --------------------------------------
+
+    def _last_ok_path(self) -> Path | None:
+        settings = getattr(self.services, "settings", None)
+        if settings is None:
+            return None
+        path = getattr(settings, "floor_last_path", None)
+        if isinstance(path, (str, Path)) and str(path):
+            return Path(path)
+        data_dir = getattr(settings, "data_dir", None)
+        if isinstance(data_dir, (str, Path)) and str(data_dir):
+            return Path(data_dir) / "floor-last.json"
+        return None
+
+    def _last_ok_record(self, raw: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "schema": FLOOR_LAST_SCHEMA,
+            "generated_at": raw.get("generated_at"),
+            "revision": raw.get("revision"),
+            "identity_version": IDENTITY_VERSION,
+            "activity_limits": {"max_chars": MAX_ACTIVITY_CHARS},
+            "agents": raw.get("agents") or [],
+        }
+
+    def _write_last_ok(self, record: dict[str, Any]) -> None:
+        path = self._last_ok_path()
+        if path is None:
+            return
+        try:
+            encoded = json.dumps(record, indent=2, ensure_ascii=False) + "\n"
+            if len(encoded.encode("utf-8")) > FLOOR_LAST_MAX_BYTES:
+                return  # bounded: skip the write rather than grow the cache unboundedly
+            write_json_atomic(path, record)
+        except (OSError, TypeError, ValueError):
+            return
+
+    def _read_last_ok(self) -> dict[str, Any] | None:
+        path = self._last_ok_path()
+        if path is None:
+            return None
+        try:
+            if not path.is_file() or path.stat().st_size > FLOOR_LAST_MAX_BYTES:
+                return None
+        except OSError:
+            return None
+        data = read_json(path, None)
+        if not isinstance(data, dict) or data.get("schema") != FLOOR_LAST_SCHEMA:
+            return None
+        generated_at = data.get("generated_at")
+        if not isinstance(generated_at, str) or not generated_at:
+            return None
+        raw_agents = data.get("agents")
+        if not isinstance(raw_agents, list):
+            return None
+        agents: list[dict[str, Any]] = []
+        for agent in raw_agents:
+            if not isinstance(agent, dict):
+                return None
+            sid = agent.get("session_id")
+            if not isinstance(sid, str) or not sid or not isinstance(agent.get("id"), str):
+                return None
+            clean = dict(agent)
+            if not isinstance(clean.get("timestamps"), dict):
+                clean["timestamps"] = {}
+            clean["roster"] = clean.get("roster") is True
+            agents.append(clean)
+        revision = data.get("revision")
+        if not isinstance(revision, int) or isinstance(revision, bool) or revision < 0:
+            revision = 0
+        return {
+            "available": True,
+            "status": "ok",
+            "stale": False,
+            "error": None,
+            "generated_at": generated_at,
+            "last_success_at": generated_at,
+            "sources": None,
+            "agents": agents,
+            "stale_agents": [],
+            "revision": revision,
+        }
+
     def _tasks_for(self, studio_dir: Path) -> _TaskResolver:
         key = str(studio_dir)
         if self._task_resolver is None or self._task_resolver_dir != key:
@@ -1473,7 +1572,11 @@ class FloorService:
                     "limit": limit,
                     "total_sessions": len(source_agents),
                     "included": len(agents),
-                    "active": sum(1 for agent in source_agents if agent.get("active")),
+                    "active": sum(
+                        1
+                        for agent in source_agents
+                        if isinstance(agent, dict) and agent.get("active")
+                    ),
                 },
                 "poll": {
                     "transport": "incremental-poll",
@@ -1540,7 +1643,11 @@ class FloorService:
                 payload["agents"] = [self._reset_item(agent) for agent in filtered_all]
                 return payload
 
-            allowed_ids = {agent["session_id"] for agent in filtered_all}
+            allowed_ids = {
+                agent.get("session_id")
+                for agent in filtered_all
+                if isinstance(agent.get("session_id"), str)
+            }
             for agent in filtered_all:
                 agent_rev = int(agent.get("rev") or 0)
                 if agent_rev <= since:
@@ -1594,13 +1701,20 @@ class FloorService:
                     return self._raw
                 last_ok = self._last_ok
             result = self._collect_network()
+            success = bool(result.get("available"))
+            cache_record: dict[str, Any] | None = None
             with self._lock:
-                if result.get("available"):
+                if success:
                     agents = result["agents"]
                     self._apply_revisions(agents)
                     raw = result
                     self._last_ok = raw
                 else:
+                    if last_ok is None:
+                        # Fresh process (or first failure): reuse the persisted last-known agents.
+                        last_ok = self._read_last_ok()
+                        if last_ok is not None:
+                            self._last_ok = last_ok
                     stale_agents = [
                         dict(agent, stale=True) for agent in (last_ok or {}).get("agents") or []
                     ]
@@ -1617,7 +1731,11 @@ class FloorService:
                 raw["revision"] = self._rev
                 self._raw = raw
                 self._collected_at = self._clock()
-                return raw
+                if success:
+                    cache_record = self._last_ok_record(raw)
+            if cache_record is not None:
+                self._write_last_ok(cache_record)
+            return raw
 
     @staticmethod
     def _failure(reason: str, *, sources: dict[str, Any]) -> dict[str, Any]:
@@ -1741,6 +1859,28 @@ class FloorService:
             active_only_ids.add(sid)
             sessions.append({"id": sid, "_active_only": True})
 
+        # Core roster: the latest non-archived session per core agent id (by updated
+        # time; ties broken by session id) is always kept, even when older than the
+        # requested window or beyond the limit. Archived sessions never qualify.
+        latest_by_agent: dict[str, tuple[int, str]] = {}
+        for session in sessions:
+            sid = session.get("id")
+            agent_id = session.get("agent")
+            if (
+                not isinstance(sid, str)
+                or not sid
+                or not isinstance(agent_id, str)
+                or agent_id not in CORE_AGENT_ID_SET
+            ):
+                continue
+            if _archived(session):
+                continue
+            updated = _updated_ms(session) or 0
+            current = latest_by_agent.get(agent_id)
+            if current is None or (updated, sid) > current:
+                latest_by_agent[agent_id] = (updated, sid)
+        roster_ids = {sid for _updated, sid in latest_by_agent.values()}
+
         now_ms = int(time.time() * 1000)
         # Fetch messages for active + recently-touched sessions (bounded + concurrent).
         wanted: list[str] = []
@@ -1825,6 +1965,7 @@ class FloorService:
                 "state": state,
                 "active": bool(is_active),
                 "listed": listed,
+                "roster": sid in roster_ids,
                 "outcome": outcome if isinstance(outcome, str) else None,
                 "parent_id": session.get("parentID") if isinstance(session.get("parentID"), str) else None,
                 "location": location,
@@ -1950,6 +2091,7 @@ class FloorService:
                 location_project.get("id"),
                 location_project.get("label"),
                 agent.get("listed"),
+                agent.get("roster"),
                 agent.get("activity_skipped"),
                 project.get("id"),
                 project.get("label"),
@@ -1996,17 +2138,55 @@ class FloorService:
         window_hours: int,
         limit: int,
     ) -> list[dict[str, Any]]:
+        """Apply the window + limit filters, keeping every ``roster`` node.
+
+        Active nodes are always kept. Non-active nodes older than ``window_hours``
+        are dropped, *except* roster nodes (latest session of each core agent id),
+        which bypass both the window filter and the limit cap. Roster nodes that
+        the limit would cut are appended after the normal selection (deduped by
+        session id) in their existing order (active first, then most recent).
+        Malformed cache entries (non-dict ``timestamps``, bad ints) are tolerated.
+        """
         window_ms = int(window_hours) * 3600 * 1000
-        kept: list[dict[str, Any]] = []
+        max_items = max(0, int(limit))
+        candidates: list[dict[str, Any]] = []
+        roster_nodes: list[dict[str, Any]] = []
         for agent in agents:
-            if agent.get("active"):
-                kept.append(agent)
+            if not isinstance(agent, dict):
                 continue
-            updated = (agent.get("timestamps") or {}).get("updated_ms")
-            if updated and window_ms > 0 and (now_ms - int(updated)) > window_ms:
+            is_roster = agent.get("roster") is True
+            if is_roster:
+                roster_nodes.append(agent)
+            if agent.get("active") or is_roster:
+                candidates.append(agent)
                 continue
+            timestamps = agent.get("timestamps")
+            if not isinstance(timestamps, dict):
+                timestamps = {}
+            updated = timestamps.get("updated_ms")
+            if isinstance(updated, bool):
+                updated = None
+            try:
+                updated_ms = int(updated) if updated is not None else 0
+            except (TypeError, ValueError, OverflowError):
+                updated_ms = 0
+            if updated_ms and window_ms > 0 and (now_ms - updated_ms) > window_ms:
+                continue
+            candidates.append(agent)
+        kept = candidates[:max_items]
+        kept_ids = {
+            agent.get("session_id") or agent.get("id")
+            for agent in kept
+            if isinstance(agent.get("session_id") or agent.get("id"), str)
+        }
+        for agent in roster_nodes:
+            key = agent.get("session_id") or agent.get("id")
+            if isinstance(key, str) and key in kept_ids:
+                continue
+            if isinstance(key, str):
+                kept_ids.add(key)
             kept.append(agent)
-        return kept[: max(0, int(limit))]
+        return kept
 
 
 # --- query validation -------------------------------------------------------

@@ -31,6 +31,7 @@ AGENT_IDENTITIES: dict[str, dict[str, str]] = {
     "engineer": {"name": "Engineer", "role": "Engineer", "icon": "wrench", "colour": "#4f8cff"},
     "webmaster": {"name": "Webmaster", "role": "Webmaster", "icon": "globe", "colour": "#3fb6a8"},
     "uiux": {"name": "UI/UX", "role": "UI/UX", "icon": "palette", "colour": "#e879a6"},
+    "viz": {"name": "Viz", "role": "Viz", "icon": "bot", "colour": "#5fd4f4"},
     "reviewer": {"name": "Reviewer", "role": "Reviewer", "icon": "shield-check", "colour": "#f2a93b"},
     "radar": {"name": "Radar", "role": "Radar", "icon": "radar", "colour": "#86d9ae"},
 }

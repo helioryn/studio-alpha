@@ -228,7 +228,7 @@ function buildNodeButton(node, opts) {
   const options = opts || {};
   const nodes = options.nodes || {};
   const context = Boolean(options.context);
-  const card = M.cardModel(node, nodes);
+  const card = M.cardModel(node, nodes, { nowMs: Date.now() });
   const colour = card.colour || M.colourKey(node.colour);
   const missingTitle = !M.nodeName(node) || M.nodeName(node) === "unknown" ? "Untitled session" : M.nodeName(node);
   const button = ui.h("button", {
@@ -269,6 +269,44 @@ function buildHubButton(hub) {
   button.appendChild(copy);
   button.appendChild(ui.icon("right", 14));
   return button;
+}
+
+// Quiet resting orb for a core roster node (Chief etc.): identity-colour hollow ring, role icon,
+// name caption, no pulse, no rail motion. Same button/ref shape as buildNodeButton so focus
+// restore and live state updates share one path.
+function buildRosterButton(node, opts) {
+  const options = opts || {};
+  const nodes = options.nodes || {};
+  const card = M.cardModel(node, nodes, { nowMs: Date.now() });
+  const colour = card.colour || M.colourKey(node.colour);
+  const label = !M.nodeName(node) || M.nodeName(node) === "unknown" ? "Untitled session" : M.nodeName(node);
+  const button = ui.h("button", {
+    type: "button",
+    class: "floor-roster-btn",
+    dataset: { id: node.session_id, state: card.state, colour: colour, roster: "resting" },
+    attrs: { "aria-haspopup": "dialog", "aria-label": card.ariaLabel || label, title: card.title || label },
+  });
+  const orb = ui.h("span", {
+    class: "floor-orb floor-roster-orb",
+    dataset: { colour: colour, state: card.state, ring: card.cue.ring },
+    attrs: { "aria-hidden": "true" },
+  });
+  orb.appendChild(ui.icon(roleIcon(node), 18));
+  orb.appendChild(ui.h("span", { class: "floor-orb-pulse", attrs: { "aria-hidden": "true" } }));
+  const badge = ui.h("span", { class: "floor-orb-badge", attrs: { "aria-hidden": "true" } });
+  setBadge(badge, card.cue.badge);
+  orb.appendChild(badge);
+  button.append(orb, ui.h("span", { class: "floor-roster-name", text: label, attrs: { "aria-hidden": "true" } }));
+  return {
+    button,
+    shuttle: null,
+    orb,
+    badge,
+    cardSig: card.state + "|" + card.stateText + "|" + card.ariaLabel,
+    node,
+    context: false,
+    resting: true,
+  };
 }
 
 export function createPanel(ctx) {
@@ -709,9 +747,10 @@ export function createPanel(ctx) {
     svg.appendChild(defs);
     const dotsG = ui.svgEl("g", { class: "floor-dots", "aria-hidden": "true" });
     const edgeG = ui.svgEl("g", { class: "floor-edges", "aria-hidden": "true" });
+    const rosterLabel = ui.svgEl("text", { class: "floor-roster-heading", "aria-hidden": "true" });
     const nodeG = ui.svgEl("g", { class: "floor-nodes" });
     const hubG = ui.svgEl("g", { class: "floor-hubs" });
-    svg.append(dotsG, edgeG, nodeG, hubG);
+    svg.append(dotsG, edgeG, rosterLabel, nodeG, hubG);
     const quiet = ui.h("p", { class: "floor-quiet", hidden: true });
     const canvas = ui.h("canvas", { class: "floor-particles", attrs: { "aria-hidden": "true" } });
     stage.append(quiet, svg, canvas);
@@ -725,7 +764,7 @@ export function createPanel(ctx) {
       particleResizeObs.observe(stage);
     }
     return {
-      stage, svg, dotsG, edgeG, nodeG, hubG, quiet, canvas, pctx: canvas.getContext("2d"),
+      stage, svg, dotsG, edgeG, rosterLabel, nodeG, hubG, quiet, canvas, pctx: canvas.getContext("2d"),
       particles: FP.createSystem(), pWidth: 0, pHeight: 0, dotsKey: "", edgeEls: new Map(), edges: [],
     };
   }
@@ -745,13 +784,27 @@ export function createPanel(ctx) {
       g = buildGraphShell();
       st.graph = g;
     }
-    const quietText = !vm.live.length && !vm.context.length
-      ? "No one is working right now — resting sessions are grouped by project."
-      : "";
+    let quietText = "";
+    if (!vm.live.length && !vm.context.length) {
+      if (vm.resting && vm.resting.length && vm.groups.length) {
+        quietText = "No one is working right now — the roster is resting below; other sessions are grouped by project.";
+      } else if (vm.resting && vm.resting.length) {
+        quietText = "No one is working right now — the roster is resting below.";
+      } else {
+        quietText = "No one is working right now — resting sessions are grouped by project.";
+      }
+    }
     g.quiet.textContent = quietText;
     g.quiet.hidden = !quietText;
     const viewBox = "0 0 " + layout.width + " " + layout.height;
     if (g.svg.getAttribute("viewBox") !== viewBox) g.svg.setAttribute("viewBox", viewBox);
+    if (layout.rosterLabel) {
+      g.rosterLabel.setAttribute("x", layout.rosterLabel.x);
+      g.rosterLabel.setAttribute("y", layout.rosterLabel.y);
+      g.rosterLabel.textContent = "Roster · resting";
+    } else {
+      g.rosterLabel.textContent = "";
+    }
     const dotsKey = layout.width + "x" + layout.height;
     if (g.dotsKey !== dotsKey) {
       g.dotsKey = dotsKey;
@@ -802,7 +855,9 @@ export function createPanel(ctx) {
       const pos = layout.nodes[entry.node.session_id];
       if (!pos) return;
       const fo = ui.svgEl("foreignObject", { x: pos.x, y: pos.y, width: pos.width, height: pos.height });
-      const built = buildNodeButton(entry.node, { context: entry.context, nodes: st.model.nodes });
+      const built = entry.resting
+        ? buildRosterButton(entry.node, { nodes: st.model.nodes })
+        : buildNodeButton(entry.node, { context: entry.context, nodes: st.model.nodes });
       built.button.addEventListener("click", () => openNode(entry.node.session_id));
       st.refs.set(entry.node.session_id, built);
       fo.appendChild(built.button);
@@ -819,24 +874,49 @@ export function createPanel(ctx) {
     });
   }
 
+  // Quiet resting roster row (list mode + calm card): dim identity orbs with name captions.
+  function buildRosterStrip(vm) {
+    const nodes = (vm && Array.isArray(vm.resting)) ? vm.resting : [];
+    if (!nodes.length) return null;
+    const section = ui.h("section", { class: "floor-roster", attrs: { "aria-labelledby": "floor-roster-title" } });
+    const head = ui.h("div", { class: "floor-roster-head" });
+    head.appendChild(ui.h("h2", { id: "floor-roster-title", class: "floor-roster-title", text: "Roster" }));
+    head.appendChild(ui.h("span", { class: "floor-roster-count", text: nodes.length + " resting" }));
+    section.appendChild(head);
+    const list = ui.h("div", { class: "floor-roster-list" });
+    const allNodes = (st.model && st.model.nodes) || {};
+    nodes.forEach((node) => {
+      const built = buildRosterButton(node, { nodes: allNodes });
+      built.button.addEventListener("click", () => openNode(node.session_id));
+      st.refs.set(node.session_id, built);
+      list.appendChild(built.button);
+    });
+    section.appendChild(list);
+    return section;
+  }
+
   function renderList(vm) {
     const list = ui.h("div", { class: "floor-list" });
-    if (!vm.live.length && !vm.context.length && !vm.groups.length) {
+    const restingRoster = (vm.resting && vm.resting.length) || 0;
+    if (!vm.live.length && !vm.context.length && !vm.groups.length && !restingRoster) {
       el.stageHost.appendChild(list);
       return;
     }
     if (!vm.live.length && !vm.context.length) {
       list.appendChild(ui.h("p", {
         class: "floor-quiet",
-        text: "No one is working right now.",
+        text: restingRoster ? "No one is working right now — the roster is resting below." : "No one is working right now.",
       }));
     }
     vm.graphNodes.forEach((entry) => {
+      if (entry.resting) return;
       const built = buildNodeButton(entry.node, { context: entry.context, nodes: st.model.nodes });
       built.button.addEventListener("click", () => openNode(entry.node.session_id));
       st.refs.set(entry.node.session_id, built);
       list.appendChild(built.button);
     });
+    const roster = buildRosterStrip(vm);
+    if (roster) list.appendChild(roster);
     if (vm.groups.length) {
       const total = vm.groups.reduce((sum, g) => sum + g.count, 0);
       const rest = ui.h("section", { class: "floor-resting", attrs: { "aria-labelledby": "floor-resting-title" } });
@@ -874,7 +954,7 @@ export function createPanel(ctx) {
     const node = st.model && st.model.nodes[id];
     if (!ref || !node) return;
     const nodes = st.model.nodes || {};
-    const card = M.cardModel(node, nodes);
+    const card = M.cardModel(node, nodes, { nowMs: Date.now() });
     applyShuttle(ref.shuttle, card.shuttle);
     const sig = card.state + "|" + card.stateText + "|" + card.ariaLabel;
     if (ref.cardSig === sig) return;
@@ -959,30 +1039,14 @@ export function createPanel(ctx) {
     });
   }
 
-  function structureSignature(model, mode, vm) {
-    if (!model) return "";
-    const nodes = model.nodes || {};
-    return JSON.stringify({
-      mode: mode,
-      available: model.available,
-      status: model.status,
-      stale: model.stale,
-      nodes: vm.graphNodes.map((entry) => {
-        const n = entry.node;
-        const act = M.activityView(n);
-        const ctx = M.nodeContext(n);
-        const pstate = M.presentationState(n, nodes);
-        const wait = pstate === "waiting" ? M.waitingLabel(n, nodes) : "";
-        const shuttle = M.shuttleMode(n, nodes);
-        return [
-          n.session_id, entry.context ? 1 : 0, pstate, wait, n.active ? 1 : 0, n.name, n.role, n.title, n.icon,
-          n.colour, ctx.project, ctx.projectNote, ctx.line, ctx.kind, n.parent_id, act.kind, act.starting ? 1 : 0,
-          n.activity ? (n.activity.tool_status || "") : "", n.activity_error ? 1 : 0, n.activity_skipped ? 1 : 0, shuttle,
-        ];
-      }),
-      groups: vm.groups.map((g) => [g.key, g.label, g.bucket, g.count]),
-      edges: vm.edges.map((e) => [e.from, e.to, e.active ? 1 : 0]),
-    });
+  function restingSignature(resting) {
+    return (resting || []).map((n) => {
+      const ctx = M.nodeContext(n);
+      return [
+        n.session_id, n.name, n.role, n.title, n.state, n.colour, n.icon, ctx.project, ctx.line,
+        n.timestamps ? n.timestamps.updated_ms : 0, n.parent_id || "",
+      ].join(":");
+    }).join(",");
   }
 
   function afterUpdate(opts) {
@@ -1002,11 +1066,11 @@ export function createPanel(ctx) {
     const vm = M.visualModel(st.model);
     const emptyModel = M.floorEmptyModel(effective, vm);
     const calm = emptyModel.calm;
-    const calmSig = "calm|" + emptyModel.total + "|" + emptyModel.errors + "|" + emptyModel.unknown + "|" + emptyModel.idle + "|" + (emptyModel.quota ? 1 : 0);
-    const sig = (calm ? calmSig : structureSignature(st.model, mode, vm)) + (stale ? "|stale" : "|fresh");
+    const calmSig = "calm|" + emptyModel.total + "|" + emptyModel.errors + "|" + emptyModel.unknown + "|" + emptyModel.idle + "|" + (emptyModel.quota ? 1 : 0) + "|" + restingSignature(vm.resting);
+    const sig = (calm ? calmSig : M.structureSignature(st.model, mode, vm)) + (stale ? "|stale" : "|fresh");
     if (sig !== st.sig) {
       st.sig = sig;
-      if (calm) renderCalm(emptyModel);
+      if (calm) renderCalm(emptyModel, vm);
       else renderStage(vm, mode);
     } else if (!calm) {
       updateLive();
@@ -1025,12 +1089,13 @@ export function createPanel(ctx) {
     manageParticles();
   }
 
-  function renderCalm(empty) {
+  function renderCalm(empty, vm) {
     teardownGraphParticles();
     st.graph = null;
     st.refs = new Map();
     el.stageHost.dataset.mode = "calm";
     ui.clear(el.stageHost);
+    const view = ui.h("div", { class: "floor-calm-view" });
     const section = ui.h("section", { class: "floor-calm", attrs: { "aria-labelledby": "floor-calm-title" } });
     const orb = ui.h("span", { class: "floor-calm-orb", attrs: { "aria-hidden": "true" } });
     orb.appendChild(ui.icon("pause", 18));
@@ -1060,7 +1125,11 @@ export function createPanel(ctx) {
       }
       section.appendChild(foot);
     }
-    el.stageHost.appendChild(section);
+    view.appendChild(section);
+    // Roster resting orbs stay visible under the calm card (Chief is always on the floor).
+    const roster = buildRosterStrip(vm);
+    if (roster) view.appendChild(roster);
+    el.stageHost.appendChild(view);
     el.empty.hidden = true;
   }
 
@@ -1415,8 +1484,10 @@ export function createPanel(ctx) {
     const wait = pstate === "waiting" ? M.waitingInfo(node, nodes) : null;
     return JSON.stringify([
       node.session_id, node.name, node.role, node.title, node.state, pstate, node.active, node.outcome,
+      node.roster ? 1 : 0, node.icon, node.colour,
       node.activity ? node.activity.kind : null, node.activity_error, node.activity_skipped,
       node.parent_id, loc.directory, proj.label, node.timestamps ? node.timestamps.updated_at : null,
+      node.timestamps ? node.timestamps.updated_ms : null,
       node.listed,
       node.project ? [node.project.id, node.project.label, node.project.matched, node.project.source] : null,
       node.task ? [node.task.id, node.task.title, node.task.status, node.task.source] : null,
@@ -1456,14 +1527,16 @@ export function createPanel(ctx) {
       renderClusterSheet(group);
     } else if (st.selected.type === "resting") {
       const vm = M.visualModel(st.model);
-      if (!vm.groups.length) {
+      const resting = vm.resting || [];
+      if (!vm.groups.length && !resting.length) {
         closeSheet();
         return;
       }
-      const sig = "resting|" + vm.groups.map((g) => g.key + ":" + g.count).join(",");
+      const sig = "resting|" + resting.map((n) => [n.session_id, n.state, n.name, n.title].join(":")).join(",") +
+        "|" + vm.groups.map((g) => g.key + ":" + g.count).join(",");
       if (st.sheetSig === sig) return;
       st.sheetSig = sig;
-      renderRestingSheet(vm.groups);
+      renderRestingSheet(vm.groups, resting);
     } else if (st.selected.type === "task") {
       const item = T.findTaskItem(currentRailModel(), st.selected.key);
       if (!item) {
@@ -1509,41 +1582,86 @@ export function createPanel(ctx) {
     el.sheetBody.appendChild(ui.h("p", { class: "floor-sheet-note", text: sheet.fileNote }));
   }
 
-  function renderRestingSheet(groups) {
+  function renderRestingSheet(groups, resting) {
     el.sheetTitle.textContent = "Resting sessions";
     ui.clear(el.sheetBody);
     st.sheetActivity = null;
-    const total = groups.reduce((sum, g) => sum + g.count, 0);
-    el.sheetBody.appendChild(ui.h("p", {
-      class: "floor-sheet-note",
-      text: "Nothing is running right now. " + total + " resting " + plural(total, "session") + " grouped by project and state.",
-    }));
-    const list = ui.h("div", { class: "floor-cluster-list" });
-    groups.forEach((group) => {
-      const bucket = group.bucket === "error" || group.bucket === "unknown" ? group.bucket : "idle";
-      const countText = M.bucketLabel(bucket, group.count);
-      const row = ui.h("button", {
-        type: "button",
-        class: "floor-cluster-item",
-        dataset: { id: "group:" + group.key, key: group.key, bucket: bucket },
-        attrs: { "aria-haspopup": "dialog", "aria-label": group.label + " — " + countText + "; show sessions" },
+    const rosterNodes = Array.isArray(resting) ? resting : [];
+    const groupedTotal = groups.reduce((sum, g) => sum + g.count, 0);
+    const total = groupedTotal + rosterNodes.length;
+    const noteText = rosterNodes.length
+      ? "Nothing is running right now. " + total + " resting " + plural(total, "session") +
+        " — roster reps shown individually, other sessions grouped by project and state."
+      : "Nothing is running right now. " + total + " resting " + plural(total, "session") + " grouped by project and state.";
+    el.sheetBody.appendChild(ui.h("p", { class: "floor-sheet-note", text: noteText }));
+    const allNodes = (st.model && st.model.nodes) || {};
+    if (rosterNodes.length) {
+      el.sheetBody.appendChild(ui.h("h3", { class: "floor-sheet-subhead", text: "Roster" }));
+      const rosterList = ui.h("div", { class: "floor-cluster-list" });
+      rosterNodes.forEach((node) => {
+        const ctx = M.nodeContext(node);
+        const pstate = M.presentationState(node, allNodes);
+        const item = ui.h("button", {
+          type: "button",
+          class: "floor-cluster-item",
+          dataset: { id: node.session_id, roster: "resting" },
+          attrs: { "aria-haspopup": "dialog", "aria-label": M.cardAriaLabel(node, allNodes, { nowMs: Date.now() }) },
+        });
+        const orb = ui.h("span", {
+          class: "floor-orb floor-cluster-item-orb",
+          dataset: { colour: M.colourKey(node.colour), state: pstate, ring: "hollow" },
+          attrs: { "aria-hidden": "true" },
+        });
+        orb.appendChild(ui.icon(roleIcon(node), 16));
+        item.appendChild(orb);
+        const copy = ui.h("span", { class: "floor-cluster-item-copy" });
+        const role = M.nodeRole(node);
+        const name = M.nodeName(node);
+        copy.appendChild(ui.h("strong", { text: name + (role && role !== name ? " — " + role : "") }));
+        const titleText = ctx.kind === "task" ? ctx.line : (ctx.title || M.sessionLabel(node));
+        copy.appendChild(ui.h("span", { class: "floor-cluster-item-title", text: titleText }));
+        const metaBits = [];
+        if (ctx.project) metaBits.push(ctx.project);
+        metaBits.push(pstate === "resting" ? "resting" : M.stateLabel(node.state));
+        const seenMs = M.lastSeenMs(node);
+        if (seenMs !== null) metaBits.push("last seen " + C.fmtRel(seenMs));
+        copy.appendChild(ui.h("span", { class: "floor-cluster-item-meta", text: metaBits.join(" · ") }));
+        item.appendChild(copy);
+        item.appendChild(ui.icon("right", 14));
+        item.addEventListener("click", () => openNode(node.session_id));
+        rosterList.appendChild(item);
       });
-      const orb = ui.h("span", {
-        class: "floor-orb floor-cluster-item-orb",
-        dataset: { colour: "stone", state: bucket === "error" ? "error" : bucket === "unknown" ? "unknown" : "idle", ring: bucket === "error" ? "solid" : "dashed" },
-        attrs: { "aria-hidden": "true" },
+      el.sheetBody.appendChild(rosterList);
+    }
+    if (groups.length) {
+      if (rosterNodes.length) el.sheetBody.appendChild(ui.h("h3", { class: "floor-sheet-subhead", text: "Grouped by project" }));
+      const list = ui.h("div", { class: "floor-cluster-list" });
+      groups.forEach((group) => {
+        const bucket = group.bucket === "error" || group.bucket === "unknown" ? group.bucket : "idle";
+        const countText = M.bucketLabel(bucket, group.count);
+        const row = ui.h("button", {
+          type: "button",
+          class: "floor-cluster-item",
+          dataset: { id: "group:" + group.key, key: group.key, bucket: bucket },
+          attrs: { "aria-haspopup": "dialog", "aria-label": group.label + " — " + countText + "; show sessions" },
+        });
+        const orb = ui.h("span", {
+          class: "floor-orb floor-cluster-item-orb",
+          dataset: { colour: "stone", state: bucket === "error" ? "error" : bucket === "unknown" ? "unknown" : "idle", ring: bucket === "error" ? "solid" : "dashed" },
+          attrs: { "aria-hidden": "true" },
+        });
+        orb.appendChild(ui.icon(bucket === "error" ? "alert" : "dots", 15));
+        row.appendChild(orb);
+        const copy = ui.h("span", { class: "floor-cluster-item-copy" });
+        copy.appendChild(ui.h("strong", { text: group.label }));
+        copy.appendChild(ui.h("span", { class: "floor-cluster-item-meta", text: countText }));
+        row.appendChild(copy);
+        row.appendChild(ui.icon("right", 15));
+        row.addEventListener("click", () => openCluster(group.key));
+        list.appendChild(row);
       });
-      orb.appendChild(ui.icon(bucket === "error" ? "alert" : "dots", 15));
-      row.appendChild(orb);
-      const copy = ui.h("span", { class: "floor-cluster-item-copy" });
-      copy.appendChild(ui.h("strong", { text: group.label }));
-      copy.appendChild(ui.h("span", { class: "floor-cluster-item-meta", text: countText }));
-      row.appendChild(copy);
-      row.appendChild(ui.icon("right", 15));
-      row.addEventListener("click", () => openCluster(group.key));
-      list.appendChild(row);
-    });
-    el.sheetBody.appendChild(list);
+      el.sheetBody.appendChild(list);
+    }
   }
 
   function renderNodeSheet(node) {
@@ -1553,9 +1671,14 @@ export function createPanel(ctx) {
     const ctx = M.nodeContext(node);
     const pstate = M.presentationState(node, nodes);
     const winfo = M.waitingInfo(node, nodes);
+    const restingText = pstate === "resting"
+      ? "resting" + (node.state && node.state !== "idle" ? " · " + M.stateLabel(node.state) : "")
+      : "";
     const stateText = pstate === "waiting"
       ? (winfo.label || "waiting")
-      : M.stateLabel(node.state) + (node.active ? " · active" : "");
+      : pstate === "resting"
+        ? restingText
+        : M.stateLabel(node.state) + (node.active ? " · active" : "");
     el.sheetTitle.textContent = M.sessionLabel(node);
     ui.clear(el.sheetBody);
 
@@ -1574,6 +1697,18 @@ export function createPanel(ctx) {
     const identCopy = ui.h("div", { class: "floor-sheet-ident-copy" });
     identCopy.appendChild(ui.h("p", { class: "floor-sheet-name", text: name + (role && role !== name ? " — " + role : "") }));
     if (ctx.project) identCopy.appendChild(ui.h("p", { class: "floor-sheet-sub", text: ctx.project }));
+    if (node.roster === true) {
+      const seenMs = M.lastSeenMs(node);
+      const seenBits = [];
+      if (seenMs !== null) {
+        seenBits.push(C.fmtRel(seenMs));
+        seenBits.push(C.fmtTime(seenMs));
+      }
+      identCopy.appendChild(ui.h("p", {
+        class: "floor-sheet-sub floor-sheet-roster",
+        text: "roster · last seen " + (seenBits.length ? seenBits.join(" · ") : "unknown"),
+      }));
+    }
     const stateChip = ui.h("span", { class: "floor-state floor-sheet-state", dataset: { state: pstate } });
     stateChip.appendChild(ui.h("span", { class: "floor-state-dot", attrs: { "aria-hidden": "true" } }));
     stateChip.appendChild(ui.h("span", { text: stateText }));
@@ -1623,7 +1758,16 @@ export function createPanel(ctx) {
     addKvRow(dl, "Role", role || "—");
     addKvRow(dl, "Project", ctx.project || "Not resolved", ctx.project ? ctx.projectNote : "");
     if (loc.directory) addKvRow(dl, "Directory", loc.directory);
-    addKvRow(dl, "State", pstate === "waiting" ? (winfo.label || "waiting") : M.stateLabel(node.state));
+    addKvRow(dl, "Roster", node.roster === true ? "core agent" : "");
+    addKvRow(dl, "State", pstate === "waiting"
+      ? (winfo.label || "waiting")
+      : pstate === "resting"
+        ? restingText
+        : M.stateLabel(node.state));
+    if (node.roster === true) {
+      const seenMs = M.lastSeenMs(node);
+      if (seenMs !== null) addKvRow(dl, "Last seen", C.fmtRel(seenMs) + " · " + C.fmtTime(seenMs));
+    }
     if (pstate === "waiting" && winfo.names.length) addKvRow(dl, "Waiting on", winfo.names.join(", "));
     addKvRow(dl, "Outcome", node.outcome || "—");
     if (node.parent_id) addKvRow(dl, "Parent session", node.parent_id);

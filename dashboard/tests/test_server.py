@@ -327,6 +327,112 @@ class ServerTestCase(unittest.TestCase):
         self.assertIn("ledger", payload["status"])
         self.assertIn("releases", payload["release_stats"])
 
+    def test_status_live_refresh_writes_disk_and_restart_falls_back(self):
+        _, port = self.start_server()
+        code, _, raw = self.request(port, "GET", "/api/status")
+        self.assertEqual(code, 200)
+        live = self.json_body(raw)
+        self.assertEqual(live["cache"]["source"], "live")
+        self.assertFalse(live["cache"]["stale"])
+        cache_path = self.root / "data" / "status-last.json"
+        self.assertTrue(cache_path.is_file())
+        on_disk = json.loads(cache_path.read_text(encoding="utf-8"))
+        self.assertEqual(on_disk["ledger"]["active_tasks"][0]["id"], "T-1")
+        self.assertNotIn("cache", on_disk)
+
+        def broken_status():
+            raise RuntimeError("gh unavailable")
+
+        # A fresh server/process (new DataCache) with a failing loader serves the disk copy.
+        _, port2 = self.start_server(status_provider=broken_status)
+        code, _, raw = self.request(port2, "GET", "/api/status")
+        self.assertEqual(code, 200)
+        payload = self.json_body(raw)
+        self.assertEqual(payload["generated_at"], live["generated_at"])
+        self.assertEqual(payload["ledger"]["active_tasks"][0]["id"], "T-1")
+        self.assertEqual(payload["cache"]["source"], "disk")
+        self.assertTrue(payload["cache"]["stale"])
+        self.assertIn("gh unavailable", payload["cache"]["refresh_error"])
+
+        # refresh=1 behaves as today: it retries, fails, and keeps serving the disk snapshot.
+        code, _, raw = self.request(port2, "GET", "/api/status?refresh=1")
+        self.assertEqual(code, 200)
+        refreshed = self.json_body(raw)
+        self.assertEqual(refreshed["cache"]["source"], "disk")
+        self.assertTrue(refreshed["cache"]["stale"])
+        self.assertIn("gh unavailable", refreshed["cache"]["refresh_error"])
+
+        # The plugin status wrapper uses the same cache.
+        code, _, raw = self.request(port2, "GET", "/api/plugins/status/status")
+        self.assertEqual(code, 200)
+        self.assertEqual(self.json_body(raw)["cache"]["source"], "disk")
+
+    def test_status_failure_falls_back_to_disk_snapshot(self):
+        data_dir = self.root / "data"
+        data_dir.mkdir(parents=True)
+        stale = fake_status()
+        stale["generated_at"] = "2026-12-22T00:00:00Z"
+        (data_dir / "status-last.json").write_text(json.dumps(stale), encoding="utf-8")
+
+        def broken_status():
+            raise RuntimeError("gh unavailable")
+
+        _, port = self.start_server(status_provider=broken_status)
+        code, _, raw = self.request(port, "GET", "/api/status")
+        self.assertEqual(code, 200)
+        payload = self.json_body(raw)
+        self.assertEqual(payload["generated_at"], "2026-12-22T00:00:00Z")
+        self.assertEqual(payload["status"], "ok")
+        self.assertEqual(payload["cache"]["source"], "disk")
+        self.assertTrue(payload["cache"]["stale"])
+        self.assertIn("gh unavailable", payload["cache"]["refresh_error"])
+
+    def test_status_failure_without_disk_is_error_payload(self):
+        def broken_status():
+            raise RuntimeError("gh unavailable")
+
+        _, port = self.start_server(status_provider=broken_status)
+        code, _, raw = self.request(port, "GET", "/api/status")
+        self.assertEqual(code, 200)
+        payload = self.json_body(raw)
+        self.assertEqual(payload["status"], "unavailable")
+        self.assertEqual(payload["cache"]["source"], "error")
+        self.assertFalse(payload["cache"]["stale"])
+
+    def test_releases_disk_snapshot_replaced_by_live_and_used_after_restart(self):
+        data_dir = self.root / "data"
+        data_dir.mkdir(parents=True)
+        old = fake_stats()
+        old["generated_at"] = "2026-12-20T00:00:00Z"
+        (data_dir / "release-stats.json").write_text(json.dumps(old), encoding="utf-8")
+
+        def live_stats():
+            value = fake_stats()
+            value["generated_at"] = "2026-12-23T06:00:00Z"
+            return value
+
+        _, port = self.start_server(stats_provider=live_stats)
+        code, _, raw = self.request(port, "GET", "/api/releases?refresh=1")
+        self.assertEqual(code, 200)
+        live = self.json_body(raw)
+        self.assertEqual(live["generated_at"], "2026-12-23T06:00:00Z")
+        self.assertEqual(live["cache"]["source"], "live")
+        on_disk = json.loads((data_dir / "release-stats.json").read_text(encoding="utf-8"))
+        self.assertEqual(on_disk["generated_at"], "2026-12-23T06:00:00Z")
+
+        def broken_stats():
+            raise RuntimeError("gh unavailable")
+
+        # Fresh server/process with the loader failing uses the refreshed disk snapshot.
+        _, port2 = self.start_server(stats_provider=broken_stats)
+        code, _, raw = self.request(port2, "GET", "/api/plugins/releases/stats")
+        self.assertEqual(code, 200)
+        stale = self.json_body(raw)
+        self.assertEqual(stale["generated_at"], "2026-12-23T06:00:00Z")
+        self.assertEqual(stale["cache"]["source"], "disk")
+        self.assertTrue(stale["cache"]["stale"])
+        self.assertIn("gh unavailable", stale["cache"]["refresh_error"])
+
     def test_provider_failure_degrades(self):
         def broken_status():
             raise RuntimeError("ledger exploded")
@@ -369,6 +475,98 @@ class ServerTestCase(unittest.TestCase):
         payload = self.json_body(raw)
         self.assertEqual(payload["status"], "unavailable")
         self.assertIn("git missing", payload["error"])
+
+
+class DataCacheDiskTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="studiodashboard-cache-")
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.path = self.root / "data" / "status-last.json"
+
+    def test_live_success_writes_disk_atomically_and_fresh_cache_serves_disk(self):
+        cache = dash_server.DataCache(
+            lambda: fake_status(), ttl=120, disk_path=self.path, name="status"
+        )
+        live = cache.get()
+        self.assertEqual(live["cache"]["source"], "live")
+        self.assertFalse(live["cache"]["stale"])
+        self.assertIsNone(live["cache"]["refresh_error"])
+        self.assertTrue(self.path.is_file())
+        # Atomic write: no temp files left beside the cache.
+        self.assertEqual([p.name for p in self.path.parent.iterdir()], ["status-last.json"])
+        on_disk = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertEqual(on_disk["ledger"]["active_tasks"][0]["id"], "T-1")
+
+        def broken():
+            raise RuntimeError("gh down")
+
+        fresh = dash_server.DataCache(broken, ttl=120, disk_path=self.path, name="status")
+        stale = fresh.get()
+        self.assertEqual(stale["generated_at"], fake_status()["generated_at"])
+        self.assertEqual(stale["ledger"]["active_tasks"][0]["id"], "T-1")
+        self.assertEqual(stale["cache"]["source"], "disk")
+        self.assertTrue(stale["cache"]["stale"])
+        self.assertIn("gh down", stale["cache"]["refresh_error"])
+        # Within TTL it keeps serving the disk snapshot without calling the loader again.
+        again = fresh.get()
+        self.assertEqual(again["cache"]["source"], "disk")
+        self.assertTrue(again["cache"]["stale"])
+        # refresh=1 retries the failing loader and still falls back to disk.
+        refreshed = fresh.get(refresh=True)
+        self.assertEqual(refreshed["cache"]["source"], "disk")
+        self.assertTrue(refreshed["cache"]["stale"])
+        self.assertIn("gh down", refreshed["cache"]["refresh_error"])
+
+    def test_refresh_with_live_loader_replaces_disk_and_clears_stale(self):
+        clock = [0.0]
+        value = {"generated_at": "2026-12-23T00:00:00Z", "status": "ok"}
+        cache = dash_server.DataCache(lambda: value, ttl=120, disk_path=self.path, name="status")
+        cache._clock = lambda: clock[0]
+        first = cache.get()
+        self.assertEqual(first["cache"]["source"], "live")
+
+        def broken():
+            raise RuntimeError("source gone")
+
+        cache.loader = broken
+        clock[0] = 1.0
+        stale = cache.get(refresh=True)
+        # In-memory last good value overrides disk while the process is still alive.
+        self.assertEqual(stale["cache"]["source"], "live")
+        self.assertTrue(stale["cache"]["stale"])
+        self.assertEqual(stale["generated_at"], "2026-12-23T00:00:00Z")
+
+        value = {"generated_at": "2026-12-23T01:00:00Z", "status": "ok"}
+        cache.loader = lambda: value
+        clock[0] = 2.0
+        live = cache.get(refresh=True)
+        self.assertEqual(live["cache"]["source"], "live")
+        self.assertFalse(live["cache"]["stale"])
+        self.assertIsNone(live["cache"]["refresh_error"])
+        on_disk = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertEqual(on_disk["generated_at"], "2026-12-23T01:00:00Z")
+
+    def test_corrupt_or_missing_disk_is_error_payload(self):
+        def broken():
+            raise RuntimeError("gh down")
+
+        missing = dash_server.DataCache(broken, ttl=120, disk_path=self.path, name="status")
+        payload = missing.get()
+        self.assertEqual(payload["cache"]["source"], "error")
+        self.assertFalse(payload["cache"]["stale"])
+        self.assertEqual(payload["status"], "unavailable")
+        self.assertIn("gh down", payload["error"])
+
+        for raw in ("{not json", "[]", '"text"', "null"):
+            with self.subTest(raw=raw):
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                self.path.write_text(raw, encoding="utf-8")
+                corrupt = dash_server.DataCache(broken, ttl=120, disk_path=self.path, name="status")
+                payload = corrupt.get()
+                self.assertEqual(payload["cache"]["source"], "error")
+                self.assertFalse(payload["cache"]["stale"])
+                self.assertEqual(payload["status"], "unavailable")
 
 
 class DiskDegradationTests(unittest.TestCase):
