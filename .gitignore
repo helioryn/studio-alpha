@@ -1,0 +1,16 @@
+# runtime data / local config
+data/
+.env
+.env.*
+*.log
+*.pid
+
+# python
+__pycache__/
+*.pyc
+.venv/
+*.egg-info/
+
+# scratch
+tmp/
+.DS_Store
