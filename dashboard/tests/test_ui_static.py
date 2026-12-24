@@ -376,6 +376,21 @@ class DesignSystemChecks(unittest.TestCase):
             ("#b7ac99", "#0f1215", "floor calm counts on ink-850"),
             ("#d6cbb9", "#13171b", "floor calm link on ink-800"),
             ("#ffd488", "#2a1f0d", "floor calm quota line on warning tint"),
+            # Floor Tasks rail (rail ink-850/ink-900, hover row ink-800, chips, dots, sheet)
+            ("#f3ecdf", "#0f1215", "floor task title on rail ink-850"),
+            ("#f3ecdf", "#13171b", "floor task title on hover row ink-800"),
+            ("#f3ecdf", "#0b0d0f", "floor rail sheet title on ink-900"),
+            ("#d6cbb9", "#0f1215", "floor task chip/id on rail ink-850"),
+            ("#d6cbb9", "#13171b", "floor task chip on hover row ink-800"),
+            ("#d6cbb9", "#0b0d0f", "floor rail total on ink-900"),
+            ("#b7ac99", "#0f1215", "floor task status/meta on rail ink-850"),
+            ("#b7ac99", "#0b0d0f", "floor task status/foot on rail ink-900"),
+            ("#b7ac99", "#13171b", "floor task status on hover row ink-800"),
+            ("#9a8f7d", "#0f1215", "floor task owner/group count on rail ink-850"),
+            ("#9a8f7d", "#13171b", "floor task owner on hover row ink-800"),
+            ("#9a8f7d", "#0b0d0f", "floor rail foot on ink-900"),
+            ("#ffd07a", "#0f1215", "floor rail toggle icon/running mark on ink-850"),
+            ("#ffd07a", "#13171b", "floor rail toggle icon on hover ink-800"),
         ]
         for fg, bg, label in pairs:
             with self.subTest(pair=label):
@@ -505,6 +520,98 @@ class DesignSystemChecks(unittest.TestCase):
         self.assertIn("card.ariaLabel", floor)
         self.assertIn("title: card.title", floor)
 
+    def test_floor_particle_overlay_contract(self):
+        js = _all_js()
+        floor = js["floor/panel.js"]
+        particles = js["floor/floor-particles.js"]
+        model = js["floor/floor-model.js"]
+        css = _all_css()["floor/panel.css"]
+        # Layout exposes additive quadratic bezier coordinates while keeping the SVG `d` path.
+        self.assertIn("control: { x: cx, y: cy }", model)
+        self.assertIn("start: { x: sx, y: sy }", model)
+        # Pure particle module (no DOM) with the expected model helpers.
+        self.assertNotIn("document.", particles)
+        for needle in (
+            "StudioFloorParticles", "bezierPointInto", "reconcileSystem", "advanceSystem",
+            "staticDots", "MAX_PARTICLES", "flowProfile", "clampDt", "advanceT",
+        ):
+            self.assertIn(needle, particles)
+        # Canvas overlay: imported module, DPR capped at 2, rAF with delta-time, paused/cleaned up,
+        # reduced-motion static frame, canvas sized via attributes + CSS class (no inline styles).
+        for needle in (
+            "/plugins/floor/floor-particles.js", "FP.reconcileSystem", "FP.advanceSystem",
+            "FP.bezierPointInto", "FP.staticDots", "requestAnimationFrame", "cancelAnimationFrame",
+            "devicePixelRatio", "PARTICLE_MAX_DPR", '"floor-particles"', "teardownGraphParticles",
+            "st.reducedMotion", "document.hidden", "ResizeObserver", "aria-hidden",
+        ):
+            self.assertIn(needle, floor)
+        self.assertIn("Math.min(PARTICLE_MAX_DPR", floor)
+        self.assertIn("canvas.getContext(\"2d\")", floor)
+        particle_css = css.split(".floor-particles {", 1)[1].split("}", 1)[0]
+        self.assertIn("position: absolute", particle_css)
+        self.assertIn("pointer-events: none", particle_css)
+        self.assertIn("width: 100%", particle_css)
+        self.assertIn("height: 100%", particle_css)
+        # Reduced motion keeps the static dots (same information, no motion/trail).
+        self.assertIn("prefers-reduced-motion: reduce", css)
+
+    def test_floor_tasks_rail_contract(self):
+        js = _all_js()
+        tasks = js["floor/floor-tasks.js"]
+        floor = js["floor/panel.js"]
+        model = js["floor/floor-model.js"]
+        css = _all_css()["floor/panel.css"]
+        # Pure helpers, UMD-ish attach, CSP-safe (no DOM/network in the helper module).
+        self.assertNotIn("document.", tasks)
+        self.assertNotIn("querySelector", tasks)
+        self.assertNotIn("fetch(", tasks)
+        for needle in (
+            "StudioFloorTasks", "tasksRailModel", "taskItemLabel", "taskSheetModel",
+            "findTaskItem", "taskFileHint", "compareIdsDesc", "taskCountsLine", "taskSummaryAria",
+        ):
+            self.assertIn(needle, tasks)
+        # Honest states + labels come from the pure model.
+        for needle in (
+            "No running tasks", "No waiting tasks", "No backlog tasks",
+            "Tasks unavailable — ", "Showing ", "GENERATED_ID_RE", "work/tasks/",
+        ):
+            self.assertIn(needle, tasks)
+        # Snapshot carries tasks + tasks_rev; the incremental feed merge keeps them.
+        self.assertIn("base.tasks = snapshot", model)
+        self.assertIn("base.tasks_rev = snapshot", model)
+        # Panel-side rail contract: snapshot-only tasks, toggle/aria, groups, sheet, announcements.
+        self.assertIn("/plugins/floor/floor-tasks.js", floor)
+        for needle in (
+            "T.tasksRailModel", "floor-rail", "floor-rail-toggle", "floor-rail-body",
+            "aria-expanded", "aria-controls", "Expand tasks", "Collapse tasks",
+            "floor-task-item", "floor-task-group", "floor-task-chip", "floor-task-mark",
+            "floor-task-title", "floor-task-owner", "floor-task-status",
+            "railCollapsed", "isPhone()", "aria-haspopup", "renderTaskSheet",
+            "floor-task-badge", "floor-task-sheet-id", "From work/ledger.md", "last known",
+            "Tasks updated: ",
+        ):
+            self.assertIn(needle, floor)
+        # Rail lives outside the SVG stage (and its particle canvas), in its own workspace column.
+        self.assertIn("el.workspace.append(el.stageHost, el.rail)", floor)
+        self.assertIn('root.querySelectorAll("[data-id]")', floor)
+        self.assertIn("task|", floor)
+        # CSS: desktop right column + collapsed tab, phone summary below, AA surfaces, touch targets.
+        for needle in (
+            ".floor-workspace {", "grid-template-columns: minmax(0, 1fr) 296px",
+            '.floor-workspace[data-collapsed="true"]', ".floor-rail {", "position: sticky",
+            ".floor-rail-toggle {", "min-height: var(--touch)",
+            ".floor-task-item {", ".floor-task-title {", "-webkit-line-clamp: 2",
+            '.floor-task-mark[data-group="running"]', '.floor-task-mark[data-group="waiting"]',
+            ".floor-rail-foot", ".floor-task-badge",
+        ):
+            self.assertIn(needle, css)
+        phone_css = css.split("@media (max-width: 760px)", 1)[1]
+        self.assertIn(".floor-workspace { display: flex; flex-direction: column", phone_css)
+        self.assertIn('.floor-rail[data-mode="phone"] .floor-rail-toggle-summary { display: inline; }', phone_css)
+        reduced_css = css.split("@media (prefers-reduced-motion: reduce)", 1)[1]
+        self.assertIn(".floor-task-item,", reduced_css)
+        self.assertIn(".floor-rail-toggle,", reduced_css)
+
     def test_favicon_is_local_svg(self):
         favicon = _read("favicon.svg")
         self.assertIn("<svg", favicon)
@@ -514,7 +621,11 @@ class DesignSystemChecks(unittest.TestCase):
 class CoreJsTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "node not installed")
     def test_core_helpers_via_node_test(self):
-        test_files = [ROOT / "tests" / "js" / "core.test.mjs", ROOT / "tests" / "js" / "floor.test.mjs"]
+        test_files = [
+            ROOT / "tests" / "js" / "core.test.mjs",
+            ROOT / "tests" / "js" / "floor.test.mjs",
+            ROOT / "tests" / "js" / "floor-tasks.test.mjs",
+        ]
         for test_file in test_files:
             self.assertTrue(test_file.is_file())
             proc = subprocess.run(

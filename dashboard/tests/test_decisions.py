@@ -28,7 +28,7 @@ class DecisionsTests(ControlTestCase):
     def decisions_md(self) -> str:
         return (self.studio / "work" / "decisions.md").read_text(encoding="utf-8")
 
-    def wait_wake(self, port: int, item_id_value: str, timeout: float = 8.0) -> dict:
+    def wait_wake(self, port: int, item_id_value: str, timeout: float = 8.0, expect: str = "notified") -> dict:
         def check():
             code, payload = self.get_json(port, "/api/plugins/decisions")
             if code != 200:
@@ -40,7 +40,14 @@ class DecisionsTests(ControlTestCase):
                         return decision
             return None
 
-        return self.wait_for(check, timeout=timeout)
+        decision = self.wait_for(check, timeout=timeout)
+        wake = decision.get("wake") or {}
+        if wake.get("state") != expect:
+            self.fail(
+                f"wake for {item_id_value} ended {wake.get('state')!r}, expected {expect!r}: "
+                f"error={wake.get('error')!r} record={decision.get('record_id')!r}"
+            )
+        return decision
 
     def audit_entries(self, port: int, action: str) -> list[dict]:
         code, audit = self.get_json(port, "/api/plugins/actions/audit?limit=200")
@@ -328,7 +335,7 @@ class DecisionsTests(ControlTestCase):
         self.assertTrue((self.studio / record["record_path"]).is_file())
         self.assertIn("Owner decision via Studio Dashboard: approve", self.decisions_md())
 
-        failed = self.wait_wake(port, ID1)
+        failed = self.wait_wake(port, ID1, expect="failed")
         self.assertEqual(failed["wake"]["state"], "failed")
         self.assertIn("opencode service down", failed["wake"]["error"])
         on_disk = json.loads((self.studio / record["record_path"]).read_text(encoding="utf-8"))

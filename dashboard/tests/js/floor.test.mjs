@@ -18,6 +18,20 @@ const F = loadModel(moduleShim, moduleShim.exports, fakeGlobal);
 assert.equal(typeof F.applyFeed, "function");
 assert.equal(typeof fakeGlobal.StudioFloor.applyFeed, "function");
 
+const particlesPath = new URL("../../studiodashboard/plugins/floor/static/floor-particles.js", import.meta.url);
+const particlesSource = fs.readFileSync(particlesPath, "utf8");
+const particleShim = { exports: {} };
+const particleGlobal = {};
+const loadParticles = new Function(
+  "module",
+  "exports",
+  "globalThis",
+  particlesSource + "\nreturn module.exports;"
+);
+const P = loadParticles(particleShim, particleShim.exports, particleGlobal);
+assert.equal(typeof P.reconcileSystem, "function");
+assert.equal(typeof particleGlobal.StudioFloorParticles.reconcileSystem, "function");
+
 function agent(overrides = {}) {
   return Object.assign(
     {
@@ -1070,4 +1084,370 @@ test("focus key and project-match note helpers stay honest", () => {
   assert.equal(F.projectMatchNote(matched), "");
   assert.equal(F.projectMatchNote(idleAgent({ project: null })), "");
   assert.equal(F.projectMatchNote(null), "");
+});
+
+// --- T-167: particle overlay model (bezier flow along real parent_id edges) -------------
+
+function curveEdge(from, to, sx, sy, cx, cy, ex, ey) {
+  return {
+    from,
+    to,
+    active: true,
+    d: `M ${sx} ${sy} Q ${cx} ${cy} ${ex} ${ey}`,
+    start: { x: sx, y: sy },
+    control: { x: cx, y: cy },
+    end: { x: ex, y: ey },
+  };
+}
+
+test("layoutFloor exposes additive bezier coordinates matching the SVG d path", () => {
+  const state = F.applySnapshot(null, snapshot([
+    agent({ session_id: "p", name: "Ember", parent_id: null }),
+    agent({ session_id: "c1", name: "Engineer", parent_id: "p" }),
+    agent({ session_id: "c2", name: "Reviewer", parent_id: "p" }),
+  ]));
+  const layout = F.layoutFloor(F.visualModel(state));
+  assert.equal(layout.edges.length, 2);
+  for (const edge of layout.edges) {
+    assert.ok(edge.start && edge.control && edge.end, "additive curve points present");
+    assert.equal(edge.d, `M ${edge.start.x} ${edge.start.y} Q ${edge.control.x} ${edge.control.y} ${edge.end.x} ${edge.end.y}`);
+    for (const point of [edge.start, edge.control, edge.end]) {
+      assert.ok(Number.isFinite(point.x) && Number.isFinite(point.y));
+    }
+    // t=0 / t=1 sit exactly on the rounded SVG endpoints.
+    assert.deepEqual(P.bezierPoint(edge, 0), edge.start);
+    assert.deepEqual(P.bezierPoint(edge, 1), edge.end);
+  }
+});
+
+test("particles: quadratic bezier evaluation and zero-length edges stay finite", () => {
+  const edge = curveEdge("a", "b", 0, 0, 50, -40, 100, 0);
+  assert.deepEqual(P.bezierPoint(edge, 0), { x: 0, y: 0 });
+  assert.deepEqual(P.bezierPoint(edge, 0.5), { x: 50, y: -20 });
+  assert.deepEqual(P.bezierPoint(edge, 1), { x: 100, y: 0 });
+  assert.ok(Math.abs(P.bezierLength(edge) - 109.73964629863505) < 1e-6);
+
+  const zero = curveEdge("a", "b", 10, 10, 10, 10, 10, 10);
+  const mid = P.bezierPoint(zero, 0.5);
+  assert.ok(Number.isFinite(mid.x) && Number.isFinite(mid.y));
+  assert.deepEqual(mid, { x: 10, y: 10 });
+  assert.equal(P.bezierLength(zero), 0);
+
+  // Missing/garbage geometry never yields NaN coordinates.
+  const missing = { from: "a", to: "b", start: null, control: { x: "x" }, end: undefined };
+  const p = P.bezierPoint(missing, 0.5);
+  assert.ok(Number.isFinite(p.x) && Number.isFinite(p.y));
+});
+
+test("particles: t advance is delta-time frame-rate independent, wraps and clamps dt", () => {
+  const t0 = P.advanceT(0.2, 1, 0.5, 0.1);
+  assert.ok(Math.abs(t0 - 0.25) < 1e-12);
+  const twice = P.advanceT(P.advanceT(0.2, 1, 0.5, 0.1), 1, 0.5, 0.1);
+  const big = P.advanceT(0.2, 1, 0.5, 0.2);
+  assert.ok(Math.abs(twice - big) < 1e-12, "two dt steps equal one 2*dt step");
+  assert.ok(Math.abs(P.advanceT(0.9, 1, 0.5, 0.2)) < 1e-9, "wraps at the forward end");
+  assert.ok(Math.abs(P.advanceT(0.9, 1, 1, 0.2) - 0.1) < 1e-12);
+  assert.ok(Math.abs(P.advanceT(0.05, -1, 1, 0.2) - 0.85) < 1e-12);
+  assert.equal(P.advanceT(0.3, 1, 0.5, 0), 0.3);
+  assert.equal(P.clampDt(16), 0.016);
+  assert.equal(P.clampDt(500), P.MAX_DT_MS / 1000);
+  assert.equal(P.clampDt(-10), 0);
+  assert.equal(P.clampDt("nope"), 0);
+});
+
+test("particles: state profiles order density and speed working > waiting > idle > error", () => {
+  const w = P.flowProfile("working");
+  const wait = P.flowProfile("waiting");
+  const block = P.flowProfile("blocked");
+  const idle = P.flowProfile("idle");
+  const err = P.flowProfile("error");
+  const unknown = P.flowProfile("unknown");
+  for (const key of ["density", "speedPx", "alpha"]) {
+    assert.ok(w[key] > wait[key], `working ${key} > waiting ${key}`);
+    assert.ok(wait[key] > block[key], `waiting ${key} > blocked ${key}`);
+    assert.ok(block[key] > idle[key], `blocked ${key} > idle ${key}`);
+    assert.ok(idle[key] > err[key], `idle ${key} > error ${key}`);
+    assert.ok(err[key] >= unknown[key], `error ${key} >= unknown ${key}`);
+  }
+  assert.equal(P.flowProfile("bogus").state, "unknown");
+  assert.equal(P.flowProfile(null).state, "unknown");
+
+  // Longer edge gives room for the full density spread; every state keeps >= 1 particle.
+  const length = 300;
+  const counts = {
+    working: P.slotCount(length, "working"),
+    waiting: P.slotCount(length, "waiting"),
+    blocked: P.slotCount(length, "blocked"),
+    idle: P.slotCount(length, "idle"),
+    error: P.slotCount(length, "error"),
+    unknown: P.slotCount(length, "unknown"),
+  };
+  assert.ok(counts.working > counts.waiting);
+  assert.ok(counts.waiting > counts.idle);
+  assert.ok(counts.blocked > counts.idle);
+  assert.ok(counts.idle > counts.error);
+  assert.ok(counts.idle > counts.unknown);
+  for (const state of ["working", "waiting", "blocked", "idle", "error", "unknown"]) {
+    assert.ok(P.slotCount(20, state) >= 1, `${state} stays alive on short edges`);
+  }
+});
+
+test("particles: slots are deterministic, staggered and varied; reverse flow is one slot in four", () => {
+  const edge = curveEdge("parent", "child", 0, 0, 100, 20, 200, 0);
+  const nodes = { child: { state: "working", colour: "#4f8cff" } };
+  const sysA = P.createSystem();
+  const sysB = P.createSystem();
+  P.reconcileSystem(sysA, [edge], nodes);
+  P.reconcileSystem(sysB, [edge], nodes);
+  const slotsA = sysA.list[0].slots;
+  const slotsB = sysB.list[0].slots;
+  assert.equal(slotsA.length, P.maxSlotsForEdge(P.bezierLength(edge)));
+  assert.ok(slotsA.length >= 4, "long working edge gets a reverse slot");
+  const phases = new Set();
+  for (let i = 0; i < slotsA.length; i++) {
+    assert.equal(slotsA[i].t, slotsB[i].t, "phase determinism");
+    assert.ok(slotsA[i].t >= 0 && slotsA[i].t < 1);
+    assert.ok(slotsA[i].r >= 1.5 && slotsA[i].r <= 2.9);
+    assert.ok(slotsA[i].brightness >= 0.6 && slotsA[i].brightness <= 1);
+    assert.ok(slotsA[i].speedVar >= 0.75 && slotsA[i].speedVar <= 1.3);
+    phases.add(slotsA[i].t.toFixed(6));
+  }
+  assert.ok(phases.size > 1, "phases are staggered, not synchronized");
+  assert.ok(new Set(slotsA.map((s) => s.r.toFixed(3))).size > 1, "varied sizes");
+  // Forward parent->child dominant; every 4th slot (index 3, 7, ...) returns child->parent.
+  assert.equal(slotsA[0].dir, 1);
+  assert.equal(slotsA[0].reverse, false);
+  assert.equal(slotsA[3].dir, -1);
+  assert.equal(slotsA[3].reverse, true);
+  assert.equal(P.isReverseSlot(7), true);
+  assert.equal(P.isReverseSlot(4), false);
+  // 4-slot edges across the system give a 25% reverse ratio.
+  const edges = [];
+  const many = { };
+  for (let i = 0; i < 10; i++) {
+    const key = `p${i}`;
+    edges.push(curveEdge(key, `c${i}`, 0, 0, 60, 10, 180, 0));
+    many[`c${i}`] = { state: "working", colour: "#4f8cff" };
+  }
+  const sys = P.createSystem();
+  P.reconcileSystem(sys, edges, many);
+  const sum = P.summary(sys);
+  assert.equal(sum.totalSlots, 40);
+  assert.equal(sum.reverseSlots, 10);
+  assert.equal(sum.forwardSlots, 30);
+  assert.ok(sum.reverseSlots / sum.totalSlots <= 0.25, "reverse flow stays lighter than forward");
+});
+
+test("particles: reconciliation keeps slot positions on state change and eases speed/visibility", () => {
+  const edge = curveEdge("parent", "child", 0, 0, 80, 25, 180, 0);
+  const nodes = { child: { state: "working", colour: "#4f8cff" } };
+  const sys = P.createSystem();
+  const plan1 = P.reconcileSystem(sys, [edge], nodes);
+  assert.deepEqual(plan1.added, ["parent->child"]);
+  const rt = sys.list[0];
+  const workingSpeed = rt.targetSpeed;
+  const workingSlots = rt.slots.length;
+  assert.ok(rt.activeCount >= 4);
+  P.advanceSystem(sys, 500);
+  const beforeT = rt.slots.map((s) => s.t);
+  const beforeVis = rt.slots.map((s) => s.vis);
+
+  // Same edge, child state changes working -> idle: no teleport, speed glides down,
+  // fewer slots stay visible (fading out smoothly rather than popping).
+  const idleNodes = { child: { state: "idle", colour: "#4f8cff" } };
+  const plan2 = P.reconcileSystem(sys, [edge], idleNodes);
+  assert.deepEqual(plan2.updated, ["parent->child"]);
+  assert.equal(plan2.added.length, 0);
+  assert.equal(plan2.removed.length, 0);
+  assert.equal(sys.list[0], rt, "runtime and slots are kept");
+  assert.deepEqual(rt.slots.map((s) => s.t), beforeT, "no reposition on state change");
+  assert.ok(rt.activeCount < workingSlots);
+  assert.ok(rt.targetSpeed < workingSpeed);
+  assert.equal(rt.speedNow, workingSpeed, "speed target changes, current speed eases");
+  assert.equal(rt.slots[workingSlots - 1].vis, beforeVis[workingSlots - 1]);
+  P.advanceSystem(sys, 16);
+  assert.ok(rt.speedNow < workingSpeed && rt.speedNow > rt.targetSpeed, "speed glides between old and new");
+  assert.ok(rt.slots[workingSlots - 1].vis > 0 && rt.slots[workingSlots - 1].vis < beforeVis[workingSlots - 1], "hidden slot fades out gradually");
+  for (let i = 0; i < 120; i++) P.advanceSystem(sys, 16);
+  assert.ok(rt.speedNow < workingSpeed * 0.6, "speed converges toward idle target");
+  assert.ok(rt.slots[workingSlots - 1].vis <= 0.004, "inactive slots fade out");
+
+  // Removing the edge drops its runtime; re-adding creates a fresh deterministic one.
+  const plan3 = P.reconcileSystem(sys, [], idleNodes);
+  assert.deepEqual(plan3.removed, ["parent->child"]);
+  assert.equal(sys.list.length, 0);
+  assert.equal(P.summary(sys).totalSlots, 0);
+  const plan4 = P.reconcileSystem(sys, [edge], idleNodes);
+  assert.deepEqual(plan4.added, ["parent->child"]);
+  assert.equal(sys.list.length, 1);
+  assert.equal(P.staticDots(sys).length, 1, "idle edge keeps one static marker");
+});
+
+test("particles: advanceSystem matches frame-rate for constant speed and respects the dt clamp", () => {
+  const edge = curveEdge("a", "b", 0, 0, 50, 10, 100, 0);
+  const nodes = { b: { state: "working", colour: "#4f8cff" } };
+  function fresh() {
+    const sys = P.createSystem();
+    P.reconcileSystem(sys, [edge], nodes);
+    // Freeze the speed ramp so only delta-time integration is measured.
+    sys.list[0].speedNow = sys.list[0].targetSpeed;
+    return sys;
+  }
+  const a = fresh();
+  const b = fresh();
+  for (let i = 0; i < 2; i++) {
+    a.list[0].speedNow = a.list[0].targetSpeed;
+    P.advanceSystem(a, 16);
+  }
+  b.list[0].speedNow = b.list[0].targetSpeed;
+  P.advanceSystem(b, 32);
+  for (let i = 0; i < a.list[0].slots.length; i++) {
+    assert.ok(Math.abs(a.list[0].slots[i].t - b.list[0].slots[i].t) < 1e-12, "2 x 16ms equals 32ms");
+  }
+  const slow = fresh();
+  const clamped = fresh();
+  P.advanceSystem(slow, 50);
+  P.advanceSystem(clamped, 400);
+  for (let i = 0; i < slow.list[0].slots.length; i++) {
+    assert.ok(Math.abs(slow.list[0].slots[i].t - clamped.list[0].slots[i].t) < 1e-12, "dt clamped to 50ms");
+  }
+});
+
+test("particles: colours follow the child identity colour with stone fallback", () => {
+  assert.equal(P.colourForNode({ colour: "#4f8cff" }), "#4f8cff");
+  assert.equal(P.colourForNode({ colour: "#E879A6" }), "#e879a6");
+  assert.equal(P.colourForNode({ colour: "not-a-colour" }), P.DEFAULT_COLOUR);
+  assert.equal(P.colourForNode({}), P.DEFAULT_COLOUR);
+  assert.equal(P.colourForNode(null), P.DEFAULT_COLOUR);
+  const edges = [
+    curveEdge("p1", "engineer", 0, 0, 40, 10, 90, 0),
+    curveEdge("p2", "mystery", 0, 40, 40, 50, 90, 40),
+  ];
+  const nodes = {
+    engineer: { state: "working", colour: "#4f8cff" },
+    mystery: { state: "idle" },
+  };
+  const sys = P.createSystem();
+  P.reconcileSystem(sys, edges, nodes);
+  const byKey = Object.fromEntries(sys.list.map((rt) => [rt.key, rt]));
+  assert.equal(byKey["p1->engineer"].colour, "#4f8cff");
+  assert.equal(byKey["p2->mystery"].colour, P.DEFAULT_COLOUR);
+  assert.equal(P.edgeChildState(nodes, edges[0]), "working");
+  assert.equal(P.edgeChildState({}, edges[0]), "unknown");
+});
+
+test("particles: static reduced-motion dots are deterministic, on-curve and state-scaled", () => {
+  const working = curveEdge("p", "w", 0, 0, 60, 30, 120, 0);
+  const idle = curveEdge("p", "i", 0, 40, 60, 70, 120, 40);
+  const nodes = {
+    w: { state: "working", colour: "#ff8a4c" },
+    i: { state: "idle", colour: "#3fb6a8" },
+  };
+  const sys = P.createSystem();
+  P.reconcileSystem(sys, [working, idle], nodes);
+  const dotsA = P.staticDots(sys);
+  const dotsB = P.staticDots(sys);
+  assert.deepEqual(dotsA, dotsB, "static frame is deterministic");
+  const workingDots = dotsA.filter((d) => d.key === "p->w");
+  const idleDots = dotsA.filter((d) => d.key === "p->i");
+  assert.equal(workingDots.length, 3);
+  assert.equal(idleDots.length, 1);
+  for (const dot of workingDots) {
+    assert.ok(Number.isFinite(dot.x) && Number.isFinite(dot.y));
+    assert.equal(dot.colour, "#ff8a4c");
+    assert.ok(dot.alpha >= P.flowProfile("idle").alpha);
+  }
+  assert.equal(idleDots[0].colour, "#3fb6a8");
+  assert.ok(workingDots[0].alpha > idleDots[0].alpha, "working dots brighter than idle");
+  // Static dot at fraction 0.5 sits exactly on the quadratic midpoint.
+  const zero = curveEdge("z", "z2", 5, 5, 5, 5, 5, 5);
+  const sysZero = P.createSystem();
+  P.reconcileSystem(sysZero, [zero], { z2: { state: "error", colour: "#f2a93b" } });
+  const zdots = P.staticDots(sysZero);
+  assert.equal(zdots.length, 1);
+  assert.ok(Number.isFinite(zdots[0].x) && Number.isFinite(zdots[0].y));
+});
+
+test("particles: global particle cap bounds slots while every edge keeps a particle", () => {
+  assert.equal(P.MAX_PARTICLES, 180);
+  const edges = [];
+  const nodes = {};
+  for (let i = 0; i < 80; i++) {
+    edges.push(curveEdge(`p${i}`, `c${i}`, 0, 0, 150, 40, 420, 0));
+    nodes[`c${i}`] = { state: "working", colour: "#4f8cff" };
+  }
+  const sys = P.createSystem();
+  P.reconcileSystem(sys, edges, nodes);
+  const sum = P.summary(sys);
+  assert.equal(sum.edges, 80);
+  assert.ok(sum.totalSlots <= P.MAX_PARTICLES, `capped at ${P.MAX_PARTICLES}, got ${sum.totalSlots}`);
+  assert.ok(sum.totalSlots >= 80, "cap trimming leaves each edge at least one particle");
+  for (const rt of sys.list) {
+    assert.ok(rt.slots.length >= 1);
+    assert.ok(rt.activeCount <= rt.slots.length);
+  }
+  // Advancing stays bounded and finite even at the cap.
+  P.advanceSystem(sys, 16);
+  for (const rt of sys.list) {
+    for (const slot of rt.slots) assert.ok(Number.isFinite(slot.t));
+  }
+});
+
+test("particles: zero-length and malformed edges produce no NaN in slots or dots", () => {
+  const zero = curveEdge("a", "b", 42, 42, 42, 42, 42, 42);
+  const weird = { from: "x", to: "y", start: null, control: {}, end: { x: "bad", y: null } };
+  const nodes = { b: { state: "working" }, y: { state: "idle" } };
+  const sys = P.createSystem();
+  P.reconcileSystem(sys, [zero, weird], nodes);
+  P.advanceSystem(sys, 250);
+  for (const rt of sys.list) {
+    assert.ok(Number.isFinite(rt.length));
+    for (const slot of rt.slots) {
+      assert.ok(Number.isFinite(slot.t) && Number.isFinite(slot.vis));
+    }
+  }
+  for (const dot of P.staticDots(sys)) {
+    assert.ok(Number.isFinite(dot.x) && Number.isFinite(dot.y) && Number.isFinite(dot.r));
+  }
+});
+
+test("snapshot carries tasks + tasks_rev; feed merges preserve them; snapshots replace them", () => {
+  const tasks = {
+    ok: true,
+    available: true,
+    error: null,
+    updated_at: "2026-12-24T03:26:59Z",
+    counts: { running: 1, waiting: 0, backlog: 0 },
+    groups: {
+      running: [{ id: "T-20261224-166", title: "Floor tasks rail", projects: ["studiodashboard"], owner: "uiux", status: "in progress", section: "active" }],
+      waiting: [],
+      backlog: [],
+    },
+  };
+  const snap = snapshot([agent()], { tasks_rev: "abc123def456", tasks });
+  const st0 = F.applySnapshot(null, snap, {});
+  assert.equal(st0.tasks_rev, "abc123def456");
+  assert.deepEqual(st0.tasks, tasks);
+  // Feed responses never carry tasks: the snapshot data survives incremental merges/resets.
+  const feed = feedPayload([agent({ activity: { kind: "text", text: "more words", streaming: true, at: "2026-12-23T14:00:03Z" } })], { reset: false });
+  const st1 = F.applyFeed(st0, feed, { nowMs: 1000 });
+  assert.equal(st1.tasks_rev, "abc123def456");
+  assert.deepEqual(st1.tasks, tasks);
+  const resetFeed = feedPayload([agent()], { reset: true });
+  const stReset = F.applyFeed(st1, resetFeed, { nowMs: 2000 });
+  assert.equal(stReset.tasks_rev, "abc123def456");
+  assert.deepEqual(stReset.tasks, tasks);
+  // A later snapshot replaces the task list wholesale (e.g. ledger became unavailable).
+  const nextTasks = {
+    ok: false, available: false, error: "ledger not found", updated_at: "2026-12-24T03:27:00Z",
+    counts: { running: 0, waiting: 0, backlog: 0 },
+    groups: { running: [], waiting: [], backlog: [] },
+  };
+  const st2 = F.applySnapshot(st1, snapshot([], { tasks_rev: "ffffffffffff", tasks: nextTasks }), {});
+  assert.equal(st2.tasks_rev, "ffffffffffff");
+  assert.deepEqual(st2.tasks, nextTasks);
+  // A snapshot without a task list is null (the panel shows "not in this snapshot", never empty).
+  const st3 = F.applySnapshot(st1, snapshot([], {}), {});
+  assert.equal(st3.tasks, null);
+  assert.equal(st3.tasks_rev, null);
 });

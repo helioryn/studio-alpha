@@ -6,15 +6,104 @@
 import * as ui from "/ui.js";
 import { ensureStyle } from "/ui.js";
 import "/plugins/floor/floor-model.js";
+import "/plugins/floor/floor-tasks.js";
+import "/plugins/floor/floor-particles.js";
 
 const C = window.StudioCore;
 const M = window.StudioFloor;
+const T = window.StudioFloorTasks;
+const FP = window.StudioFloorParticles;
 
 const SNAPSHOT_MS = 30000;
 const ANIM_MS = 40;
 const WORD_MS = 60;
 const HOLD_MS = 700;
 const RETRY_MS = 2200;
+
+// Particle overlay tuning (canvas draws in SVG user units; sprites are cached per colour).
+const PARTICLE_MAX_DPR = 2;
+const PARTICLE_SPRITE_SIZE = 48;
+const PARTICLE_GLOW_SCALE = 6.2;
+const PARTICLE_TRAIL_DOTS = 4;
+const PARTICLE_TRAIL_PX = 16;
+
+const particleSprites = new Map();
+const particlePoint = { x: 0, y: 0 };
+
+function hexRgb(hex) {
+  const value = String(hex || "").replace("#", "");
+  if (!/^[0-9a-f]{6}$/i.test(value)) return [154, 143, 125];
+  return [parseInt(value.slice(0, 2), 16), parseInt(value.slice(2, 4), 16), parseInt(value.slice(4, 6), 16)];
+}
+
+function particleSprite(colour) {
+  const key = String(colour || "");
+  let sprite = particleSprites.get(key);
+  if (sprite) return sprite;
+  const canvas = document.createElement("canvas");
+  canvas.width = PARTICLE_SPRITE_SIZE;
+  canvas.height = PARTICLE_SPRITE_SIZE;
+  const g = canvas.getContext("2d");
+  if (!g) return null;
+  const rgb = hexRgb(key);
+  const r = PARTICLE_SPRITE_SIZE / 2;
+  const grad = g.createRadialGradient(r, r, 0, r, r, r);
+  const c = rgb[0] + "," + rgb[1] + "," + rgb[2];
+  grad.addColorStop(0, "rgba(255,255,255,0.95)");
+  grad.addColorStop(0.16, "rgba(" + c + ",0.95)");
+  grad.addColorStop(0.38, "rgba(" + c + ",0.5)");
+  grad.addColorStop(0.68, "rgba(" + c + ",0.14)");
+  grad.addColorStop(1, "rgba(" + c + ",0)");
+  g.fillStyle = grad;
+  g.fillRect(0, 0, PARTICLE_SPRITE_SIZE, PARTICLE_SPRITE_SIZE);
+  sprite = canvas;
+  particleSprites.set(key, sprite);
+  return sprite;
+}
+
+function drawGlow(ctx, sprite, x, y, radius, alpha) {
+  if (!sprite || !(alpha > 0.004)) return;
+  const a = alpha > 1 ? 1 : alpha;
+  ctx.globalAlpha = a;
+  const d = radius * PARTICLE_GLOW_SCALE;
+  ctx.drawImage(sprite, x - d / 2, y - d / 2, d, d);
+}
+
+function drawMovingParticles(ctx, system) {
+  const list = system.list;
+  for (let i = 0; i < list.length; i++) {
+    const edge = list[i];
+    const sprite = particleSprite(edge.colour);
+    if (!sprite) continue;
+    const slots = edge.slots;
+    const invLen = 1 / Math.max(edge.length, 1);
+    const trailPx = Math.min(PARTICLE_TRAIL_PX, edge.length * 0.35);
+    const stepT = trailPx * invLen / PARTICLE_TRAIL_DOTS;
+    for (let j = 0; j < slots.length; j++) {
+      const slot = slots[j];
+      if (slot.vis <= 0.004) continue;
+      for (let k = PARTICLE_TRAIL_DOTS; k >= 1; k--) {
+        const tt = slot.t - slot.dir * stepT * k;
+        if (tt < 0 || tt > 1) continue;
+        FP.bezierPointInto(edge, tt, particlePoint);
+        const fade = 1 - k / (PARTICLE_TRAIL_DOTS + 1);
+        drawGlow(ctx, sprite, particlePoint.x, particlePoint.y, slot.r * (1 - k * 0.13), slot.vis * fade * 0.42);
+      }
+      FP.bezierPointInto(edge, slot.t, particlePoint);
+      drawGlow(ctx, sprite, particlePoint.x, particlePoint.y, slot.r, slot.vis);
+    }
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawStaticParticleDots(ctx, system) {
+  const dots = FP.staticDots(system);
+  for (let i = 0; i < dots.length; i++) {
+    const dot = dots[i];
+    drawGlow(ctx, particleSprite(dot.colour), dot.x, dot.y, dot.r * 1.15, dot.alpha);
+  }
+  ctx.globalAlpha = 1;
+}
 
 const SIGN_ICONS = {
   flame: "flame",
@@ -191,6 +280,11 @@ export function createPanel(ctx) {
   let phoneMq = null;
   let motionMq = null;
   let visibilityHandler = null;
+  let particleRaf = null;
+  let particleGraph = null;
+  let particleLast = 0;
+  let particleResizeObs = null;
+  let particleResizeHandler = null;
 
   const st = {
     model: null,
@@ -214,6 +308,11 @@ export function createPanel(ctx) {
     lastSnapshotAt: 0,
     reducedMotion: false,
     initialDone: false,
+    // Tasks rail: null = default per viewport (phone collapsed, desktop expanded).
+    railCollapsed: null,
+    railSig: "",
+    railAnnounceKey: "",
+    railIconName: "",
   };
 
   // --- construction --------------------------------------------------------
@@ -261,8 +360,13 @@ export function createPanel(ctx) {
 
     el.content = ui.h("div", { class: "floor-content", hidden: true });
     el.empty = ui.h("div", { class: "floor-empty", hidden: true });
-    el.stageHost = ui.h("div", { class: "floor-stage-host" });
-    el.content.append(el.empty, el.stageHost);
+    // The rail lives outside the SVG stage (and its particle canvas), in its own column on
+    // desktop and below the stage on phones — clicks never cross the canvas region.
+    el.workspace = ui.h("div", { class: "floor-workspace", dataset: { collapsed: "false", railMode: "desktop" } });
+    el.stageHost = ui.h("div", { class: "floor-stage-host floor-main" });
+    buildRail();
+    el.workspace.append(el.stageHost, el.rail);
+    el.content.append(el.empty, el.workspace);
     root.appendChild(el.content);
 
     // Detail / cluster sheet (modal dialog with focus trap + Escape).
@@ -279,6 +383,228 @@ export function createPanel(ctx) {
     el.sheetBackdrop.appendChild(el.sheet);
     el.sheetBackdrop.addEventListener("click", (e) => { if (e.target === el.sheetBackdrop) closeSheet(); });
     root.appendChild(el.sheetBackdrop);
+  }
+
+  // --- tasks rail (ledger: running / waiting / backlog) ---------------------
+  function buildRail() {
+    el.rail = ui.h("aside", {
+      class: "floor-rail",
+      dataset: { collapsed: "false", state: "loading", mode: "desktop" },
+      attrs: { "aria-labelledby": "floor-rail-title" },
+    });
+    const head = ui.h("div", { class: "floor-rail-head" });
+    el.railHeading = ui.h("div", { class: "floor-rail-heading" });
+    el.railTitle = ui.h("h2", { id: "floor-rail-title", class: "floor-rail-title", text: "Tasks" });
+    el.railTotal = ui.h("span", { class: "floor-rail-total", attrs: { "aria-hidden": "true" } });
+    el.railHeading.append(el.railTitle, el.railTotal);
+    el.railToggle = ui.h("button", {
+      type: "button",
+      class: "floor-rail-toggle",
+      dataset: { id: "rail-toggle", collapsed: "false" },
+      attrs: { "aria-expanded": "true", "aria-controls": "floor-rail-body" },
+    });
+    el.railToggleIcon = ui.h("span", { class: "floor-rail-toggle-icon", attrs: { "aria-hidden": "true" } });
+    el.railToggleIcon.appendChild(ui.icon("tag", 16));
+    el.railToggleSummary = ui.h("span", { class: "floor-rail-toggle-summary" });
+    el.railToggleTab = ui.h("span", { class: "floor-rail-tab-label", text: "Tasks", attrs: { "aria-hidden": "true" } });
+    el.railToggleCount = ui.h("span", { class: "floor-rail-tab-count", attrs: { "aria-hidden": "true" } });
+    el.railToggleChev = ui.h("span", { class: "floor-rail-toggle-chev", attrs: { "aria-hidden": "true" } });
+    el.railToggle.append(el.railToggleIcon, el.railToggleSummary, el.railToggleTab, el.railToggleCount, el.railToggleChev);
+    el.railToggle.addEventListener("click", toggleRail);
+    head.append(el.railHeading, el.railToggle);
+    el.railBody = ui.h("div", { id: "floor-rail-body", class: "floor-rail-body" });
+    el.railFoot = ui.h("p", { class: "floor-rail-foot" });
+    el.rail.append(head, el.railBody, el.railFoot);
+  }
+
+  function railCollapsed() {
+    if (st.railCollapsed === null) return isPhone();
+    return Boolean(st.railCollapsed);
+  }
+
+  function toggleRail() {
+    st.railCollapsed = !railCollapsed();
+    updateRail({ silent: true });
+  }
+
+  function currentRailModel() {
+    if (!st.model) {
+      if (st.loadError || st.fetchError) {
+        return T.tasksRailModel(null, { loaded: true, error: st.loadError || st.fetchError, stale: true });
+      }
+      return T.tasksRailModel(null, {});
+    }
+    const stale = Boolean(st.model.available === false || st.model.stale || st.fetchError);
+    return T.tasksRailModel(st.model.tasks || null, {
+      loaded: true,
+      stale: stale,
+      error: "task list not in this snapshot",
+    });
+  }
+
+  function setRailIcon(name) {
+    if (st.railIconName === name) return;
+    st.railIconName = name;
+    ui.clear(el.railToggleChev);
+    el.railToggleChev.appendChild(ui.icon(name, 15));
+  }
+
+  function railFootText(rail) {
+    if (rail.state !== "ready") return "";
+    let text = "From work/ledger.md";
+    const when = rail.updatedAt ? clockTime(rail.updatedAt) : "";
+    if (when) text += " · updated " + when;
+    if (rail.stale) text += " · last known";
+    return text;
+  }
+
+  function railSignature(rail, collapsed, phone) {
+    return JSON.stringify([
+      collapsed ? 1 : 0,
+      phone ? 1 : 0,
+      rail.state,
+      rail.error,
+      rail.updatedAt,
+      rail.stale ? 1 : 0,
+      rail.counts,
+      rail.total,
+      rail.summaryLine,
+      rail.groups.map((group) => [
+        group.key,
+        group.label,
+        group.count,
+        group.listed,
+        group.cappedLabel,
+        group.emptyLabel,
+        group.items.map((item) => [
+          item.key, item.idText, item.title, item.owner, item.status,
+          item.projectLabels.map((p) => p.label).join("/"),
+        ]),
+      ]),
+    ]);
+  }
+
+  function updateRail(options) {
+    if (!el.rail || !el.workspace) return;
+    const opts = options || {};
+    const phone = isPhone();
+    const collapsed = railCollapsed();
+    const rail = currentRailModel();
+    el.workspace.dataset.collapsed = collapsed ? "true" : "false";
+    el.workspace.dataset.railMode = phone ? "phone" : "desktop";
+    el.rail.dataset.collapsed = collapsed ? "true" : "false";
+    el.rail.dataset.state = rail.state;
+    el.rail.dataset.mode = phone ? "phone" : "desktop";
+
+    const totalText = rail.state === "ready" ? String(rail.total) : "";
+    if (el.railTotal.textContent !== totalText) el.railTotal.textContent = totalText;
+    el.railTotal.hidden = !totalText;
+    if (el.railToggleCount.textContent !== totalText) el.railToggleCount.textContent = totalText;
+    el.railToggleCount.hidden = !totalText;
+
+    el.railToggle.dataset.collapsed = collapsed ? "true" : "false";
+    el.railToggle.setAttribute("aria-expanded", collapsed ? "false" : "true");
+    const label = (collapsed ? "Expand tasks" : "Collapse tasks") +
+      (rail.state === "ready" ? " — " + rail.summaryAria : (rail.state === "unavailable" ? " — tasks unavailable" : ""));
+    if (el.railToggle.getAttribute("aria-label") !== label) el.railToggle.setAttribute("aria-label", label);
+    el.railToggle.setAttribute("title", collapsed ? "Show tasks" : "Hide tasks");
+    if (el.railToggleSummary.textContent !== rail.summaryLine) el.railToggleSummary.textContent = rail.summaryLine;
+    setRailIcon(phone ? "chev" : (collapsed ? "left" : "right"));
+
+    const sig = railSignature(rail, collapsed, phone);
+    if (st.railSig !== sig) {
+      st.railSig = sig;
+      rebuildRailBody(rail);
+    }
+    const foot = railFootText(rail);
+    if (el.railFoot.textContent !== foot) el.railFoot.textContent = foot;
+    el.railFoot.hidden = !foot;
+
+    announceRailChange(rail);
+  }
+
+  function rebuildRailBody(rail) {
+    const activeEl = document.activeElement;
+    const hadFocus = Boolean(activeEl && el.railBody.contains(activeEl));
+    const focusId = hadFocus && activeEl.dataset ? activeEl.dataset.id || "" : "";
+    ui.clear(el.railBody);
+
+    if (rail.state === "loading") {
+      const loading = ui.h("div", { class: "floor-rail-skel", attrs: { "aria-hidden": "true" } });
+      for (let i = 0; i < 4; i++) loading.appendChild(ui.h("div", { class: "skel skel-line" + (i === 3 ? " short" : "") }));
+      el.railBody.appendChild(loading);
+      el.railBody.appendChild(ui.h("p", { class: "sr-only", text: "Loading tasks…" }));
+    } else if (rail.state === "unavailable") {
+      el.railBody.appendChild(ui.h("p", { class: "floor-rail-note", text: rail.errorLine }));
+    } else {
+      rail.groups.forEach((group) => {
+        const section = ui.h("section", {
+          class: "floor-task-group",
+          dataset: { group: group.key },
+          attrs: { "aria-labelledby": "floor-rail-group-" + group.key },
+        });
+        const head = ui.h("h3", { id: "floor-rail-group-" + group.key, class: "floor-task-group-head" });
+        head.appendChild(ui.h("span", { class: "floor-task-group-dot", dataset: { group: group.key }, attrs: { "aria-hidden": "true" } }));
+        head.appendChild(ui.h("span", { class: "floor-task-group-label", text: group.label }));
+        head.appendChild(ui.h("span", { class: "floor-task-group-count", text: String(group.count), attrs: { "aria-hidden": "true" } }));
+        head.appendChild(ui.h("span", { class: "sr-only", text: " " + plural(group.count, "task") }));
+        section.appendChild(head);
+        if (group.capped) section.appendChild(ui.h("p", { class: "floor-rail-capped", text: group.cappedLabel }));
+        if (!group.items.length) {
+          section.appendChild(ui.h("p", { class: "floor-rail-empty", text: group.emptyLabel }));
+        } else {
+          const ul = ui.h("ul", { class: "floor-task-list" });
+          group.items.forEach((item) => {
+            const li = ui.h("li", { class: "floor-task-row" });
+            const button = ui.h("button", {
+              type: "button",
+              class: "floor-task-item",
+              dataset: { id: "task:" + item.key, group: group.key },
+              attrs: { "aria-haspopup": "dialog", "aria-label": item.ariaLabel, title: item.ariaLabel },
+            });
+            button.appendChild(ui.h("span", { class: "floor-task-mark", dataset: { group: group.key }, attrs: { "aria-hidden": "true" } }));
+            const copy = ui.h("span", { class: "floor-task-copy" });
+            const top = ui.h("span", { class: "floor-task-top" });
+            top.appendChild(ui.h("span", { class: "floor-task-id", text: item.idText }));
+            item.projectLabels.forEach((project) => {
+              top.appendChild(ui.h("span", { class: "floor-task-chip", attrs: { title: project.label }, text: project.label }));
+            });
+            copy.appendChild(top);
+            copy.appendChild(ui.h("span", { class: "floor-task-title", text: item.title }));
+            if (item.owner || item.status) {
+              const meta = ui.h("span", { class: "floor-task-meta" });
+              if (item.owner) meta.appendChild(ui.h("span", { class: "floor-task-owner", text: item.owner }));
+              if (item.status) meta.appendChild(ui.h("span", { class: "floor-task-status", text: item.status }));
+              copy.appendChild(meta);
+            }
+            button.appendChild(copy);
+            button.addEventListener("click", () => openTask(item.key));
+            li.appendChild(button);
+            ul.appendChild(li);
+          });
+          section.appendChild(ul);
+        }
+        el.railBody.appendChild(section);
+      });
+    }
+
+    if (focusId) {
+      const target = Array.from(el.railBody.querySelectorAll("[data-id]")).find((node) => node.dataset.id === focusId);
+      if (target) { try { target.focus(); } catch (_) { /* ignore */ } }
+    }
+  }
+
+  // Announce only when the task counts/state actually change (first render stays quiet).
+  function announceRailChange(rail) {
+    const key = rail.state + "|" + rail.counts.running + "|" + rail.counts.waiting + "|" + rail.counts.backlog;
+    if (st.railAnnounceKey === "") {
+      st.railAnnounceKey = key;
+      return;
+    }
+    if (st.railAnnounceKey === key) return;
+    st.railAnnounceKey = key;
+    if (rail.state === "ready") ctx.announce("Tasks updated: " + rail.summaryAria + ".");
+    else if (rail.state === "unavailable") ctx.announce("Tasks unavailable.");
   }
 
   // --- responsive queries --------------------------------------------------
@@ -316,6 +642,7 @@ export function createPanel(ctx) {
     } else {
       manageAnim();
     }
+    manageParticles();
   }
 
   function onViewportChange() {
@@ -344,6 +671,7 @@ export function createPanel(ctx) {
     if (mode === "graph") {
       renderGraph(vm);
     } else {
+      teardownGraphParticles();
       st.graph = null;
       ui.clear(el.stageHost);
       renderList(vm);
@@ -385,20 +713,34 @@ export function createPanel(ctx) {
     const hubG = ui.svgEl("g", { class: "floor-hubs" });
     svg.append(dotsG, edgeG, nodeG, hubG);
     const quiet = ui.h("p", { class: "floor-quiet", hidden: true });
-    stage.append(quiet, svg);
+    const canvas = ui.h("canvas", { class: "floor-particles", attrs: { "aria-hidden": "true" } });
+    stage.append(quiet, svg, canvas);
     el.stageHost.appendChild(stage);
-    return { stage, svg, dotsG, edgeG, nodeG, hubG, quiet, dotsKey: "", edgeEls: new Map(), edges: [] };
+    if (particleResizeObs) {
+      particleResizeObs.disconnect();
+      particleResizeObs = null;
+    }
+    if (typeof ResizeObserver === "function") {
+      particleResizeObs = new ResizeObserver(() => onParticleResize());
+      particleResizeObs.observe(stage);
+    }
+    return {
+      stage, svg, dotsG, edgeG, nodeG, hubG, quiet, canvas, pctx: canvas.getContext("2d"),
+      particles: FP.createSystem(), pWidth: 0, pHeight: 0, dotsKey: "", edgeEls: new Map(), edges: [],
+    };
   }
 
   function renderGraph(vm) {
     const layout = M.layoutFloor(vm);
     if (layout.empty) {
+      teardownGraphParticles();
       st.graph = null;
       ui.clear(el.stageHost);
       return;
     }
     let g = st.graph;
     if (!g || !g.stage || !el.stageHost.contains(g.stage)) {
+      teardownGraphParticles();
       ui.clear(el.stageHost);
       g = buildGraphShell();
       st.graph = g;
@@ -451,6 +793,9 @@ export function createPanel(ctx) {
       g.edgeEls.delete(key);
     });
     g.edges = layout.edges;
+    g.pWidth = layout.width;
+    g.pHeight = layout.height;
+    FP.reconcileSystem(g.particles, layout.edges, (st.model && st.model.nodes) || {});
 
     ui.clear(g.nodeG);
     vm.graphNodes.forEach((entry) => {
@@ -671,14 +1016,17 @@ export function createPanel(ctx) {
     updateHeader(effective);
     updateBanners(effective);
     updateSummary(vm, effective);
+    updateRail();
     updateSheet();
     updateEmpty(effective, vm, emptyModel);
     if (st.model.generated_at) ctx.setAsOf(st.model.generated_at);
     announceChanges(effective, options, emptyModel);
     manageAnim();
+    manageParticles();
   }
 
   function renderCalm(empty) {
+    teardownGraphParticles();
     st.graph = null;
     st.refs = new Map();
     el.stageHost.dataset.mode = "calm";
@@ -766,6 +1114,7 @@ export function createPanel(ctx) {
     root.dataset.available = "0";
     root.dataset.stale = "true";
     if (el.viewSeg) el.viewSeg.dataset.hidden = "true";
+    teardownGraphParticles();
     st.graph = null;
     ui.clear(el.stageHost);
     el.stageHost.dataset.mode = "error";
@@ -777,6 +1126,7 @@ export function createPanel(ctx) {
     }));
     updateHeader(null);
     updateBanners(null);
+    updateRail();
     ui.clear(el.summary);
     st.summarySig = "";
     st.sig = "";
@@ -821,6 +1171,129 @@ export function createPanel(ctx) {
     if (!M.hasPending(st.model)) stopAnim();
   }
 
+  // --- particle overlay (graph only) --------------------------------------
+  function isStaleModel() {
+    return Boolean(st.model && (st.model.available === false || st.model.stale || st.fetchError));
+  }
+
+  function syncParticleCanvas(g) {
+    if (!g || !g.canvas) return false;
+    const cw = g.canvas.clientWidth;
+    const ch = g.canvas.clientHeight;
+    if (!cw || !ch) return false;
+    const rawDpr = Number(window.devicePixelRatio) || 1;
+    const dpr = Math.max(1, Math.min(PARTICLE_MAX_DPR, rawDpr));
+    const w = Math.max(1, Math.round(cw * dpr));
+    const h = Math.max(1, Math.round(ch * dpr));
+    if (g.canvas.width !== w) g.canvas.width = w;
+    if (g.canvas.height !== h) g.canvas.height = h;
+    return true;
+  }
+
+  function clearParticleCanvas(g) {
+    if (!g || !g.canvas || !g.pctx) return;
+    const ctx = g.pctx;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, g.canvas.width, g.canvas.height);
+  }
+
+  function drawParticles(g, animate) {
+    const canvas = g && g.canvas;
+    const ctx = g && g.pctx;
+    if (!canvas || !ctx) return;
+    if (!syncParticleCanvas(g)) return;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    if (!g.pWidth || !g.pHeight) return;
+    ctx.setTransform(canvas.width / g.pWidth, 0, 0, canvas.height / g.pHeight, 0, 0);
+    const system = g.particles;
+    if (!system || !system.list.length) {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      return;
+    }
+    if (animate) drawMovingParticles(ctx, system);
+    else drawStaticParticleDots(ctx, system);
+  }
+
+  function stopParticleLoop() {
+    if (particleRaf !== null) {
+      window.cancelAnimationFrame(particleRaf);
+      particleRaf = null;
+    }
+    particleGraph = null;
+    particleLast = 0;
+  }
+
+  function startParticleLoop(g) {
+    particleGraph = g;
+    particleLast = 0;
+    const step = (now) => {
+      particleRaf = null;
+      if (particleGraph !== g || !active || document.hidden || st.reducedMotion || isStaleModel() || st.graph !== g) return;
+      if (!g.particles || !g.particles.list.length) {
+        clearParticleCanvas(g);
+        return;
+      }
+      const dt = particleLast ? now - particleLast : 0;
+      particleLast = now;
+      if (dt > 0) FP.advanceSystem(g.particles, dt);
+      drawParticles(g, true);
+      particleRaf = window.requestAnimationFrame(step);
+    };
+    particleRaf = window.requestAnimationFrame(step);
+  }
+
+  function manageParticles() {
+    const g = st.graph;
+    const reduceOrStale = st.reducedMotion || isStaleModel();
+    const hasCanvas = Boolean(active && g && g.canvas && g.pctx && !document.hidden);
+    if (!hasCanvas) {
+      stopParticleLoop();
+      if (active && g && g.canvas && g.pctx && (!g.particles || !g.particles.list.length)) clearParticleCanvas(g);
+      return;
+    }
+    if (!g.particles || !g.particles.list.length) {
+      stopParticleLoop();
+      clearParticleCanvas(g);
+      return;
+    }
+    if (reduceOrStale) {
+      stopParticleLoop();
+      drawParticles(g, false);
+      return;
+    }
+    if (particleRaf !== null && particleGraph === g) return;
+    stopParticleLoop();
+    startParticleLoop(g);
+  }
+
+  function onParticleResize() {
+    const g = st.graph;
+    if (!g || !g.canvas || !g.pctx) return;
+    if (particleRaf !== null) {
+      syncParticleCanvas(g);
+      return;
+    }
+    if (active && !document.hidden && g.particles && g.particles.list.length && (st.reducedMotion || isStaleModel())) {
+      drawParticles(g, false);
+    } else if (!g.particles || !g.particles.list.length) {
+      clearParticleCanvas(g);
+    }
+  }
+
+  function teardownGraphParticles() {
+    stopParticleLoop();
+    if (particleResizeObs) {
+      particleResizeObs.disconnect();
+      particleResizeObs = null;
+    }
+    const g = st.graph;
+    if (g) {
+      if (g.particles) g.particles = FP.createSystem();
+      clearParticleCanvas(g);
+    }
+  }
+
   // --- sheet (detail / cluster) -------------------------------------------
   function onSheetKey(e) {
     if (e.key === "Escape") {
@@ -854,14 +1327,15 @@ export function createPanel(ctx) {
     return M.focusKeyFromDataset(active && active.dataset ? active.dataset : null);
   }
 
-  // Resolve the opening control by id after any re-render (pods/hubs/calm link may be new nodes).
+  // Resolve the opening control by id after any re-render (pods/hubs/calm link/task rows may
+  // be new nodes; the rail lives outside the stage, so search the whole panel root).
   function resolveFocusTarget(id) {
-    if (!id) return null;
+    if (!id || !root) return null;
     const ref = st.refs.get(id);
     if (ref && ref.button) return ref.button;
-    const byId = Array.from(el.stageHost.querySelectorAll("[data-id]")).find((node) => node.dataset.id === id);
+    const byId = Array.from(root.querySelectorAll("[data-id]")).find((node) => node.dataset.id === id);
     if (byId) return byId;
-    const hubs = Array.from(el.stageHost.querySelectorAll(".floor-hub[data-key]"));
+    const hubs = Array.from(root.querySelectorAll(".floor-hub[data-key]"));
     return hubs.find((node) => node.dataset.key === id) || null;
   }
 
@@ -907,6 +1381,18 @@ export function createPanel(ctx) {
     const alreadyOpen = !el.sheetBackdrop.hidden;
     if (!alreadyOpen) st.lastFocusId = focusedKey();
     st.selected = { type: "resting" };
+    st.sheetSig = "";
+    renderSheet();
+    if (alreadyOpen) focusSheet();
+    else openSheet();
+  }
+
+  function openTask(key) {
+    const item = T.findTaskItem(currentRailModel(), key);
+    if (!item) return;
+    const alreadyOpen = !el.sheetBackdrop.hidden;
+    if (!alreadyOpen) st.lastFocusId = focusedKey();
+    st.selected = { type: "task", key: item.key };
     st.sheetSig = "";
     renderSheet();
     if (alreadyOpen) focusSheet();
@@ -978,7 +1464,49 @@ export function createPanel(ctx) {
       if (st.sheetSig === sig) return;
       st.sheetSig = sig;
       renderRestingSheet(vm.groups);
+    } else if (st.selected.type === "task") {
+      const item = T.findTaskItem(currentRailModel(), st.selected.key);
+      if (!item) {
+        closeSheet();
+        return;
+      }
+      const sig = "task|" + item.key + "|" + JSON.stringify([
+        item.title, item.status, item.owner, item.projects, item.section, item.taskFileHint,
+      ]);
+      if (st.sheetSig === sig) return;
+      st.sheetSig = sig;
+      renderTaskSheet(item);
     }
+  }
+
+  function renderTaskSheet(item) {
+    const sheet = T.taskSheetModel(item);
+    if (!sheet) return;
+    el.sheetTitle.textContent = sheet.title;
+    ui.clear(el.sheetBody);
+    st.sheetActivity = null;
+
+    const ident = ui.h("div", { class: "floor-sheet-ident floor-task-sheet-ident" });
+    const badge = ui.h("span", { class: "floor-task-badge", dataset: { group: sheet.group } });
+    badge.appendChild(ui.h("span", { class: "floor-task-mark", dataset: { group: sheet.group }, attrs: { "aria-hidden": "true" } }));
+    badge.appendChild(ui.h("span", { class: "floor-task-badge-label", text: sheet.groupLabel }));
+    ident.appendChild(badge);
+    ident.appendChild(ui.h("span", { class: "floor-task-id floor-task-sheet-id", text: sheet.idText }));
+    el.sheetBody.appendChild(ident);
+
+    const statusBox = ui.h("div", { class: "floor-sheet-task-box" });
+    statusBox.appendChild(ui.h("p", { class: "floor-sheet-label", text: "Status" }));
+    statusBox.appendChild(ui.h("p", { class: "floor-sheet-task-status", text: sheet.status || "No status given" }));
+    el.sheetBody.appendChild(statusBox);
+
+    const dl = ui.h("dl", { class: "floor-sheet-kv" });
+    addKvRow(dl, "Task id", sheet.idText);
+    addKvRow(dl, "Projects", sheet.projectsText || "Not set");
+    addKvRow(dl, "Owner", sheet.owner || "—");
+    addKvRow(dl, "Ledger", sheet.sectionNote);
+    if (sheet.taskFileHint) addKvRow(dl, "Task file", sheet.taskFileHint, sheet.taskFileNote);
+    el.sheetBody.appendChild(dl);
+    el.sheetBody.appendChild(ui.h("p", { class: "floor-sheet-note", text: sheet.fileNote }));
   }
 
   function renderRestingSheet(groups) {
@@ -1321,9 +1849,16 @@ export function createPanel(ctx) {
       if (root) root.dataset.paused = document.hidden ? "true" : "false";
       visibilityHandler = () => {
         if (root) root.dataset.paused = document.hidden ? "true" : "false";
-        if (!document.hidden && active) scheduleFeed(60);
+        if (document.hidden) {
+          stopParticleLoop();
+        } else if (active) {
+          scheduleFeed(60);
+          manageParticles();
+        }
       };
       document.addEventListener("visibilitychange", visibilityHandler);
+      particleResizeHandler = () => onParticleResize();
+      window.addEventListener("resize", particleResizeHandler);
       await loadSnapshot({ initial: true });
       if (active) scheduleFeed();
     },
@@ -1332,11 +1867,13 @@ export function createPanel(ctx) {
       if (st.model && Date.now() - st.lastSnapshotAt > 5000) loadSnapshot({ periodic: true });
       scheduleFeed(200);
       manageAnim();
+      manageParticles();
     },
     onHide() {
       active = false;
       if (feedTimer) { window.clearTimeout(feedTimer); feedTimer = null; }
       stopAnim();
+      stopParticleLoop();
     },
     async onRefresh() {
       await loadSnapshot({ periodic: true });
@@ -1348,10 +1885,13 @@ export function createPanel(ctx) {
       active = false;
       if (feedTimer) { window.clearTimeout(feedTimer); feedTimer = null; }
       stopAnim();
+      teardownGraphParticles();
       detachMedia();
       if (visibilityHandler) document.removeEventListener("visibilitychange", visibilityHandler);
+      if (particleResizeHandler) window.removeEventListener("resize", particleResizeHandler);
       document.removeEventListener("keydown", onSheetKey);
       visibilityHandler = null;
+      particleResizeHandler = null;
     },
   };
 }

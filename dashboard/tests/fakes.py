@@ -15,9 +15,13 @@ from pathlib import Path
 from typing import Any
 
 OPENCODE_SCRIPT = r'''#!{python}
-import json, sys, time
+import json, os, sys, time
 from pathlib import Path
 from urllib.parse import unquote_plus
+try:
+    import fcntl
+except ImportError:  # non-POSIX: the atomic replace still prevents torn reads
+    fcntl = None
 
 BASE = Path(__file__).resolve().parent.parent
 def load(p, default):
@@ -26,7 +30,20 @@ def load(p, default):
     except Exception:
         return default
 def save(p, obj):
-    p.write_text(json.dumps(obj), encoding="utf-8")
+    # Atomic write: readers see the old file or the new one, never a half-written one.
+    tmp = p.with_name("%s.tmp-%d" % (p.name, os.getpid()))
+    tmp.write_text(json.dumps(obj), encoding="utf-8")
+    os.replace(tmp, p)
+def lock_state(path):
+    # Serialise load-modify-save across concurrent fake invocations (parallel wake workers).
+    if fcntl is None:
+        return None
+    try:
+        fh = open(str(path) + ".lock", "a+")
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        return fh
+    except OSError:
+        return None
 def fail(tag, message, http="HTTP 400 Bad Request"):
     print(json.dumps({{"_tag": tag, "message": message}}))
     print(http, file=sys.stderr)
@@ -80,6 +97,7 @@ while i < len(rest):
     else:
         i += 1
 
+STATE_LOCK = lock_state(STATE)  # held for the life of this fake invocation
 state = load(STATE, {{"sessions": {{}}, "seq": 1000}})
 
 def tick(s):
@@ -535,7 +553,7 @@ def registry_fixture() -> dict[str, Any]:
                 "name": "Site",
                 "managed": True,
                 "repo": "example/site",
-                "aliases": ["site", "website", "web", "example-site"],
+                "aliases": ["site", "site", "web", "example-site"],
                 "path": "~/Projects/ExampleSite",
             },
             {

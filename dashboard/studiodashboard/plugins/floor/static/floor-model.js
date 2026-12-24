@@ -755,6 +755,10 @@
       transitions: [],
       recovered: false,
       lastChanged: [],
+      // Snapshot-only ledger task list (the incremental feed never carries it; it is preserved
+      // across feed merges and replaced wholesale by each snapshot).
+      tasks: null,
+      tasks_rev: null,
     };
   }
 
@@ -774,6 +778,8 @@
     var interval = snapshot && snapshot.poll && snapshot.poll.interval_ms;
     makeStateMeta(base, snapshot || {}, maxChars, interval === undefined ? null : clampInt(interval, 400, 10000, DEFAULT_INTERVAL_MS));
     base.filters = snapshot && snapshot.filters ? snapshot.filters : null;
+    base.tasks = snapshot && snapshot.tasks && typeof snapshot.tasks === "object" ? snapshot.tasks : null;
+    base.tasks_rev = snapshot && snapshot.tasks_rev ? String(snapshot.tasks_rev) : null;
     var list = snapshot && Array.isArray(snapshot.agents) ? snapshot.agents : [];
     var nodes = {};
     list.forEach(function (agent) {
@@ -1240,13 +1246,21 @@
       var bend = edge.active ? 16 : 8;
       var mx = (start.x + end.x) / 2 - (dy / dist) * bend;
       var my = (start.y + end.y) / 2 + (dx / dist) * bend;
+      var sx = Math.round(start.x);
+      var sy = Math.round(start.y);
+      var cx = Math.round(mx);
+      var cy = Math.round(my);
+      var ex = Math.round(end.x);
+      var ey = Math.round(end.y);
       edges.push({
         from: edge.from,
         to: edge.to,
         active: Boolean(edge.active),
-        d: "M " + Math.round(start.x) + " " + Math.round(start.y) +
-          " Q " + Math.round(mx) + " " + Math.round(my) +
-          " " + Math.round(end.x) + " " + Math.round(end.y),
+        d: "M " + sx + " " + sy + " Q " + cx + " " + cy + " " + ex + " " + ey,
+        // Additive curve coordinates for the particle overlay (same rounded points as `d`).
+        start: { x: sx, y: sy },
+        control: { x: cx, y: cy },
+        end: { x: ex, y: ey },
       });
     });
 
