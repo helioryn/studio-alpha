@@ -177,7 +177,7 @@ rm -rf ~/studio-alpha ~/.config/studio-alpha ~/.local/share/studio-alpha
 
 ```sh
 cd dashboard
-python3 -m unittest discover -s tests -t .        # 255 tests
+python3 -m unittest discover -s tests -t .        # 258 tests
 node --test tests/js/core.test.mjs tests/js/floor.test.mjs tests/js/floor-tasks.test.mjs tests/js/usage.test.mjs   # 146 tests
 python3 -m py_compile studiodashboard/*.py studiodashboard/plugins/*/backend.py
 cd ../studio && node scripts/check-registry.mjs    # accepts an empty registry
