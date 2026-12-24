@@ -57,7 +57,7 @@ class PluginRegistryApiTests(ControlTestCase):
         self.assertEqual(payload["load_errors"], [])
         ids = [p["id"] for p in payload["plugins"]]
         self.assertEqual(
-            ids, ["actions", "activity", "ask", "decisions", "drip", "floor", "releases", "settings", "status", "usage"]
+            ids, ["actions", "activity", "ask", "decisions", "floor", "releases", "settings", "status", "usage"]
         )
         by_id = {p["id"]: p for p in payload["plugins"]}
         for plugin in payload["plugins"]:
@@ -77,7 +77,7 @@ class PluginRegistryApiTests(ControlTestCase):
         pane_orders = [pane.get("order") for p in payload["plugins"] for pane in p["panes"]]
         self.assertEqual(len(pane_orders), len(set(pane_orders)), pane_orders)
         self.assertTrue(by_id["settings"]["core"])
-        for pid in ("actions", "activity", "ask", "decisions", "drip", "floor", "releases", "status", "usage"):
+        for pid in ("actions", "activity", "ask", "decisions", "floor", "releases", "status", "usage"):
             self.assertFalse(by_id[pid]["core"])
         paths = {(r["method"], r["path"]) for p in payload["plugins"] for r in p["routes"]}
         for expected in (
