@@ -177,6 +177,64 @@ class DesignSystemChecks(unittest.TestCase):
         for token in ("--ink-900", "--text", "--amber", "--ember", "--font-serif", "--sp-4", "--r-lg", "--shadow-card", "--dur-med", "--ease-out", "--touch"):
             self.assertIn(token, defined)
 
+    def test_status_surface_tokens_match_house_guide(self):
+        css = _read("styles.css")
+        root = css.split(":root {", 1)[1].split("}", 1)[0]
+        tokens = {m.group(1): m.group(2).strip() for m in re.finditer(r"(--[a-z0-9-]+):\s*([^;]+);", root)}
+        expected = {
+            "--good-bg": "#10261c", "--good-line": "#2b5c44", "--good-text": "#a6ebc6", "--good-title": "#d6f7e8",
+            "--warn-bg": "#2a1f0d", "--warn-line": "#6b4e1c", "--warn-text": "#ffd488", "--warn-title": "#ffe8bf",
+            "--warn-banner": "#1e180d",
+            "--bad-bg": "#2c1715", "--bad-line": "#6e3029", "--bad-text": "#ffb1a6", "--bad-title": "#ffd9d2",
+            "--bad-banner": "#201312",
+            "--info-bg": "#152938", "--info-line": "#274a63", "--info-text": "#b5dbf5",
+            "--cat-docs": "#c9bda6", "--cat-release": "#63c7c0", "--cat-deps": "#8fa3b8", "--cat-other": "#7d8a92",
+            "--on-amber": "#1b1204",
+        }
+        for token, value in expected.items():
+            with self.subTest(token=token):
+                self.assertEqual(tokens.get(token), value)
+
+    def test_no_raw_status_surface_literals_outside_root_tokens(self):
+        css = _read("styles.css")
+        root_block = css.split(":root {", 1)[1].split("}", 1)[0]
+        body = css.replace(root_block, "", 1).lower()
+        literals = {
+            "#10261c", "#2b5c44", "#a6ebc6", "#d6f7e8",
+            "#2a1f0d", "#6b4e1c", "#ffd488", "#ffe8bf", "#1e180d",
+            "#2c1715", "#6e3029", "#ffb1a6", "#ffd9d2", "#201312",
+            "#152938", "#274a63", "#b5dbf5",
+            "#c9bda6", "#63c7c0", "#8fa3b8", "#7d8a92",
+            "#1b1204", "#ffd07a", "#86d9ae",
+        }
+        for name, source in _all_css().items():
+            text = body if name == "styles.css" else source.lower()
+            found = sorted(h for h in literals if h in text)
+            with self.subTest(file=name):
+                self.assertEqual(found, [], f"raw status/surface literals should use :root tokens: {found}")
+
+    def test_status_token_triplets_have_aa_contrast(self):
+        css = _read("styles.css")
+        root = css.split(":root {", 1)[1].split("}", 1)[0]
+        tokens = {m.group(1): m.group(2) for m in re.finditer(r"(--[a-z0-9-]+):\s*(#[0-9a-fA-F]{6})\s*;", root)}
+        pairs = [
+            ("--good-text", "--good-bg", "good text on good tint"),
+            ("--good-title", "--good-bg", "good title on good tint"),
+            ("--warn-text", "--warn-bg", "warn text on warn tint"),
+            ("--warn-title", "--warn-bg", "warn title on warn tint"),
+            ("--amber-bright", "--warn-banner", "warn banner text on warn banner"),
+            ("--bad-text", "--bad-bg", "bad text on bad tint"),
+            ("--bad-title", "--bad-bg", "bad title on bad tint"),
+            ("--ember-bright", "--bad-banner", "error banner text on error banner"),
+            ("--info-text", "--info-bg", "info text on info tint"),
+            ("--on-amber", "--amber", "dark text on amber button"),
+        ]
+        for fg, bg, label in pairs:
+            with self.subTest(pair=label):
+                self.assertIn(fg, tokens)
+                self.assertIn(bg, tokens)
+                self.assertGreaterEqual(contrast_ratio(tokens[fg], tokens[bg]), 4.5, f"{label}: {tokens[fg]} on {tokens[bg]}")
+
     def test_reduced_motion_rules_present(self):
         css = _read("styles.css")
         self.assertIn("@media (prefers-reduced-motion: reduce)", css)

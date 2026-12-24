@@ -69,11 +69,11 @@
   letter-spacing: 0.08em;
   padding: 3px 7px;
   border-radius: var(--r-sm);
-  border: 1px solid #2b5c44;
-  background: #10261c;
-  color: #a6ebc6;
+  border: 1px solid var(--good-line);
+  background: var(--good-bg);
+  color: var(--good-text);
 }
-.perm-method[data-method="POST"] { border-color: #6b4e1c; background: #2a1f0d; color: #ffd488; }
+.perm-method[data-method="POST"] { border-color: var(--warn-line); background: var(--warn-bg); color: var(--warn-text); }
 .perm-path { font-size: var(--fs-xs); color: var(--text-2); overflow-wrap: anywhere; }
 
 @media (max-width: 900px) {

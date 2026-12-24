@@ -22,11 +22,11 @@
   white-space: nowrap;
 }
 .usage-status-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
-.usage-status-chip[data-tone="ok"] { color: #a6ebc6; background: #10261c; border-color: #2b5c44; }
-.usage-status-chip[data-tone="ok"] .usage-status-dot { background: #86d9ae; animation: usage-breathe 2.8s var(--ease-in-out) infinite; }
-.usage-status-chip[data-tone="warn"] { color: #ffd488; background: #2a1f0d; border-color: #6b4e1c; }
+.usage-status-chip[data-tone="ok"] { color: var(--good-text); background: var(--good-bg); border-color: var(--good-line); }
+.usage-status-chip[data-tone="ok"] .usage-status-dot { background: var(--sage); animation: usage-breathe 2.8s var(--ease-in-out) infinite; }
+.usage-status-chip[data-tone="warn"] { color: var(--warn-text); background: var(--warn-bg); border-color: var(--warn-line); }
 .usage-status-chip[data-tone="warn"] .usage-status-dot { background: var(--amber); }
-.usage-status-chip[data-tone="bad"] { color: #ffb1a6; background: #2c1715; border-color: #6e3029; }
+.usage-status-chip[data-tone="bad"] { color: var(--bad-text); background: var(--bad-bg); border-color: var(--bad-line); }
 .usage-status-chip[data-tone="bad"] .usage-status-dot { background: var(--ember); }
 @keyframes usage-breathe {
   0%, 100% { box-shadow: 0 0 0 0 rgba(134, 217, 174, 0); }
@@ -61,7 +61,7 @@
   transition: color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out);
 }
 .usage-window-btn:hover { color: var(--text); }
-.usage-window-btn[aria-pressed="true"] { color: #1b1204; background: var(--amber); }
+.usage-window-btn[aria-pressed="true"] { color: var(--on-amber); background: var(--amber); }
 .usage-meta {
   display: flex;
   flex-wrap: wrap;
@@ -265,9 +265,9 @@
   font: 700 var(--fs-2xs)/1 var(--font-mono);
   letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: #ffd488;
-  background: #2a1f0d;
-  border: 1px solid #6b4e1c;
+  color: var(--warn-text);
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-line);
   border-radius: var(--r-pill);
   padding: 3px 8px;
   white-space: nowrap;
@@ -506,7 +506,7 @@
 .usage-opt-arrow { color: var(--amber); }
 .usage-opt-delta {
   font: 700 var(--fs-xs)/1.2 var(--font-mono);
-  color: #ffe8bf;
+  color: var(--warn-title);
   background: var(--ink-750);
   border: 1px solid var(--line);
   border-radius: var(--r-pill);

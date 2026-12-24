@@ -99,16 +99,16 @@
   overflow-wrap: anywhere;
 }
 .chat-msg-owner .chat-bubble {
-  background: #2a1f0d;
-  border-color: #6b4e1c;
-  color: #ffe8bf;
+  background: var(--warn-bg);
+  border-color: var(--warn-line);
+  color: var(--warn-title);
   border-bottom-right-radius: var(--r-sm);
 }
 .chat-msg-master .chat-bubble {
   background: var(--ink-800);
   border-bottom-left-radius: var(--r-sm);
 }
-.chat-msg-master.chat-status-error .chat-bubble { border-color: #6e3029; }
+.chat-msg-master.chat-status-error .chat-bubble { border-color: var(--bad-line); }
 .chat-msg-master.chat-status-stopped .chat-bubble { border-style: dashed; }
 .chat-text { white-space: pre-wrap; word-break: break-word; }
 .chat-msg-master.chat-status-running .chat-text.is-streaming::after {
@@ -122,9 +122,9 @@
   margin: 8px 0 0;
   padding: 8px 10px;
   border-radius: var(--r-sm);
-  border: 1px solid #6e3029;
-  background: #2c1715;
-  color: #ffb1a6;
+  border: 1px solid var(--bad-line);
+  background: var(--bad-bg);
+  color: var(--bad-text);
   font-size: var(--fs-sm);
   line-height: 1.45;
 }
@@ -164,7 +164,7 @@
   border-radius: var(--r-pill);
   border: 1px solid var(--amber-deep);
   background: var(--amber);
-  color: #1b1204;
+  color: var(--on-amber);
   font-size: var(--fs-sm);
   font-weight: 700;
   cursor: pointer;
@@ -190,9 +190,9 @@
   font-size: var(--fs-sm);
   line-height: 1.4;
 }
-.chat-note.is-error { border-color: #6e3029; background: #2c1715; color: #ffb1a6; }
-.chat-note.is-warn { border-color: #6b4e1c; background: #2a1f0d; color: #ffd488; }
-.chat-note.is-info { border-color: #274a63; background: #152938; color: #b5dbf5; }
+.chat-note.is-error { border-color: var(--bad-line); background: var(--bad-bg); color: var(--bad-text); }
+.chat-note.is-warn { border-color: var(--warn-line); background: var(--warn-bg); color: var(--warn-text); }
+.chat-note.is-info { border-color: var(--info-line); background: var(--info-bg); color: var(--info-text); }
 .chat-form { display: flex; align-items: flex-end; gap: 8px; }
 .chat-input {
   flex: 1 1 auto;

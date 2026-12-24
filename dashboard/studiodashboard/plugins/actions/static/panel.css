@@ -28,7 +28,7 @@
 .action-repos { display: flex; flex-direction: column; gap: 6px; }
 .action-repo-row { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
 .action-repo-name { font-family: var(--font-mono); font-size: var(--fs-sm); color: var(--text); }
-.action-errors { margin: 0; padding-left: 18px; list-style: disc; color: #ffb1a6; font-size: var(--fs-sm); display: flex; flex-direction: column; gap: 4px; }
+.action-errors { margin: 0; padding-left: 18px; list-style: disc; color: var(--bad-text); font-size: var(--fs-sm); display: flex; flex-direction: column; gap: 4px; }
 .sitrep-text {
   margin: 0;
   width: 100%;
