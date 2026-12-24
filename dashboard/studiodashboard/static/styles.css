@@ -184,6 +184,26 @@
   --usage-card-bg: linear-gradient(180deg, var(--ink-850), var(--ink-800));
   --usage-cost-glow: radial-gradient(120% 130% at 0% 0%, rgba(242, 169, 59, 0.16), transparent 62%);
   --usage-donut-track: rgba(255, 255, 255, 0.08);
+
+  /* --- IV / The Drip (scene illustration; crimson is a scene colour, not a UI accent) --- */
+  --iv-blood-900: #3a0710;
+  --iv-blood-700: #7c1422;
+  --iv-blood-500: #c22436;
+  --iv-blood-300: #ff7a6e;
+  --iv-blood-100: #ffd9cf;
+  --iv-bag-deep: #5c0d18;
+  --iv-bag-mid: #8e1424;
+  --iv-bag-top: #b3242f;
+  --iv-bag-sheen: #ff8a6a;
+  --iv-paper: #efe6d4;
+  --iv-paper-ink: #1f1c16;
+  --iv-luer: #e2c9b6;
+  --iv-luer-ring: #f2a93b;
+  --iv-film: rgba(243, 236, 223, 0.10);
+  --iv-film-line: rgba(255, 236, 226, 0.5);
+  --iv-chrome: #c9beac;
+  --iv-amber-glow: rgba(242, 169, 59, 0.35);
+  --oc: var(--floor-orb-ring); /* per-orb identity colour hook (overridden inline by data-colour rules) */
 }
 
 * { box-sizing: border-box; }

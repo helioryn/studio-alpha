@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "id": "drip",
+  "name": "The Drip",
+  "description": "Live IV infusion: drip rate, bag level, cells and agent states from the read-only feed.",
+  "version": "1.0.0",
+  "core": false,
+  "nav": {"label": "Drip", "order": 26, "icon": "pulse"},
+  "panes": [
+    {"id": "drip", "title": "The Drip", "kind": "floor", "order": 26}
+  ],
+  "capabilities": ["read"],
+  "settings_schema": []
+}
